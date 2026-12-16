@@ -42,6 +42,12 @@
           "photosPermission": "Allow ForkLab to read recipe screenshots and photos from your gallery.",
           "cameraPermission": "Allow ForkLab to photograph cookbook pages and ingredient lists."
         }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow ForkLab to record your spoken recipe ingredients and steps."
+        }
       ]
     ],
     "experiments": {

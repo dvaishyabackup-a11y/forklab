@@ -11,6 +11,14 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from "expo-audio";
+import { File } from "expo-file-system";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
 import type { Ingredient, IngredientInput, RecipeSummary } from "@/lib/types";
@@ -32,10 +40,16 @@ Method:
 
 export default function ImportModalScreen() {
   const router = useRouter();
-  const [mode, setMode] = useState<"photo" | "reel" | "manual">("photo");
+  const [mode, setMode] = useState<"voice" | "photo" | "reel" | "manual">("voice");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+
+  // Voice recording state (expo-audio)
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(recorder);
+  const [recordedUri, setRecordedUri] = useState<string | null>(null);
+  const [voiceTitleHint, setVoiceTitleHint] = useState("");
 
   // Photo / Screenshot scan state
   const [photoUri, setPhotoUri] = useState<string | null>(null);
@@ -86,6 +100,67 @@ export default function ImportModalScreen() {
     }, 200);
     return () => clearTimeout(t);
   }, [mode, servings, items]);
+
+  async function startRecording() {
+    setError("");
+    setStatusMsg("");
+    setRecordedUri(null);
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        setError("Microphone permission is needed to dictate a recipe.");
+        return;
+      }
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start recording");
+    }
+  }
+
+  async function stopRecording() {
+    setError("");
+    try {
+      await recorder.stop();
+      if (recorder.uri) {
+        setRecordedUri(recorder.uri);
+      } else {
+        setError("Recording stopped, but no audio file was saved. Try again.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not stop recording");
+    }
+  }
+
+  async function handleExtractVoice() {
+    if (!recordedUri) {
+      setError("Record your recipe voice note first.");
+      return;
+    }
+    setError("");
+    setSubmitting(true);
+    setStatusMsg("Listening & extracting ingredients + macros with Gemini Audio...");
+    try {
+      const audioFile = new File(recordedUri);
+      const base64 = await audioFile.base64();
+      const mimeType = recordedUri.endsWith(".3gp")
+        ? "audio/3gpp"
+        : recordedUri.endsWith(".wav")
+        ? "audio/wav"
+        : "audio/mp4";
+      const res = await api.importFromAudio(base64, mimeType, voiceTitleHint);
+      router.replace(`/dish/${res.dish.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to extract recipe from voice note");
+    } finally {
+      setSubmitting(false);
+      setStatusMsg("");
+    }
+  }
 
   async function pickFromGallery() {
     setError("");
@@ -204,6 +279,8 @@ export default function ImportModalScreen() {
     }
   }
 
+  const seconds = Math.floor((recorderState.durationMillis || 0) / 1000);
+
   return (
     <ScrollView
       style={styles.screen}
@@ -212,15 +289,16 @@ export default function ImportModalScreen() {
     >
       <View style={styles.segmentRow}>
         {[
-          { key: "photo", label: "Scan Photo" },
-          { key: "reel", label: "Reel Text" },
+          { key: "voice", label: "Voice" },
+          { key: "photo", label: "Photo" },
+          { key: "reel", label: "Reel" },
           { key: "manual", label: "Scratch" },
         ].map((t) => (
           <Pressable
             key={t.key}
             style={[styles.segmentBtn, mode === t.key && styles.segmentActive]}
             onPress={() => {
-              setMode(t.key as "photo" | "reel" | "manual");
+              setMode(t.key as "voice" | "photo" | "reel" | "manual");
               setError("");
               setStatusMsg("");
             }}
@@ -238,7 +316,79 @@ export default function ImportModalScreen() {
         </View>
       ) : null}
 
-      {/* MODE 1: SCAN PHOTO / SCREENSHOT */}
+      {/* MODE 1: SPEAK RECIPE BY VOICE (ENGLISH / HINGLISH) */}
+      {mode === "voice" ? (
+        <View style={styles.form}>
+          <Text style={styles.helper}>
+            Speak your dish, ingredients, and rough steps aloud in English or Hinglish — e.g.{" "}
+            &ldquo;Paneer bhurji for 2: 250g low-fat paneer, 1 medium pyaaz, 2 tamatar, 1 tbsp
+            ghee...&rdquo;
+          </Text>
+
+          <View style={styles.voiceCard}>
+            <Pressable
+              style={[
+                styles.micBtn,
+                recorderState.isRecording ? styles.micBtnRecording : styles.micBtnIdle,
+              ]}
+              onPress={recorderState.isRecording ? stopRecording : startRecording}
+            >
+              <Ionicons
+                name={recorderState.isRecording ? "stop" : "mic"}
+                size={34}
+                color={Colors.white}
+              />
+            </Pressable>
+
+            <Text style={styles.voiceTitle}>
+              {recorderState.isRecording
+                ? `Recording... ${seconds}s`
+                : recordedUri
+                ? "Voice note ready!"
+                : "Tap mic to start speaking"}
+            </Text>
+            <Text style={styles.voiceSub}>
+              {recorderState.isRecording
+                ? "Tap stop when you finish naming ingredients"
+                : recordedUri
+                ? "Tap mic again to re-record, or extract below"
+                : "Uses your free Gemini key in Settings"}
+            </Text>
+          </View>
+
+          <Text style={styles.label}>Optional Dish Name Hint</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. High-Protein Egg Bhurji (optional)"
+            placeholderTextColor={Colors.inkMuted}
+            value={voiceTitleHint}
+            onChangeText={setVoiceTitleHint}
+          />
+
+          {statusMsg ? (
+            <View style={styles.statusBox}>
+              <Text style={styles.statusText}>{statusMsg}</Text>
+            </View>
+          ) : null}
+
+          <Pressable
+            style={[
+              styles.submitBtn,
+              (!recordedUri || recorderState.isRecording || submitting) && styles.disabled,
+            ]}
+            onPress={handleExtractVoice}
+            disabled={!recordedUri || recorderState.isRecording || submitting}
+          >
+            {submitting ? (
+              <ActivityIndicator color={Colors.white} />
+            ) : (
+              <Text style={styles.submitText}>Extract Spoken Recipe as v1.0</Text>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* MODE 2: SCAN PHOTO / SCREENSHOT */}
       {mode === "photo" ? (
         <View style={styles.form}>
           <Text style={styles.helper}>
@@ -295,7 +445,7 @@ export default function ImportModalScreen() {
         </View>
       ) : null}
 
-      {/* MODE 2: REEL CAPTION IMPORT */}
+      {/* MODE 3: REEL CAPTION IMPORT */}
       {mode === "reel" ? (
         <View style={styles.form}>
           <Text style={styles.label}>Instagram Reel URL (optional)</Text>
@@ -350,7 +500,7 @@ export default function ImportModalScreen() {
         </View>
       ) : null}
 
-      {/* MODE 3: CREATE FROM SCRATCH */}
+      {/* MODE 4: CREATE FROM SCRATCH */}
       {mode === "manual" ? (
         <View style={styles.form}>
           <Text style={styles.label}>Dish Name</Text>
@@ -487,10 +637,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   segmentActive: { backgroundColor: Colors.surface },
-  segmentText: { fontSize: 13, fontWeight: "600", color: Colors.inkSecondary },
+  segmentText: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary },
   segmentTextActive: { color: Colors.terracotta },
   helper: { fontSize: 13, color: Colors.inkSecondary, lineHeight: 19 },
   form: { gap: 10 },
+  voiceCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+    paddingVertical: 26,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    gap: 10,
+  },
+  micBtn: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  micBtnIdle: { backgroundColor: Colors.terracotta },
+  micBtnRecording: { backgroundColor: Colors.crimson },
+  voiceTitle: { fontFamily: Fonts.serif, fontSize: 18, fontWeight: "700", color: Colors.ink },
+  voiceSub: { fontSize: 12, color: Colors.inkMuted, textAlign: "center" },
   photoActionBtn: {
     flex: 1,
     flexDirection: "row",

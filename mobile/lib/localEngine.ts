@@ -1350,6 +1350,99 @@ Return ONLY valid JSON:
     });
   },
 
+  async importFromAudio(base64Data: string, mimeType: string, geminiApiKey: string, titleHint = "") {
+    if (!geminiApiKey.trim()) {
+      throw new Error(
+        "Add your free Gemini API key in Settings -> AI Chef Swaps first to dictate recipes by voice."
+      );
+    }
+    const db = await loadDB();
+    const libNames = db.ingredients.map((i) => i.name).join(", ");
+    const prompt = `You are an expert Indian & global culinary chef listening to a home cook dictate a recipe aloud (may be in English, Hindi, or Hinglish like "ek katori dahi, 250 gram paneer, do tamatar").
+Listen carefully to the audio clip and extract:
+1. Dish title
+2. Servings (default 2 if not stated)
+3. Every ingredient with exact quantity and standard unit (g, ml, tbsp, tsp, cup, katori, piece, scoop, or "to taste")
+4. Ordered cooking steps (if spoken; otherwise synthesize 2-3 clean steps)
+5. A brief transcript summary
+
+Prefer matching ingredient names to this canonical library where appropriate: ${libNames}
+${titleHint ? `User hint for dish name: ${titleHint}` : ""}
+
+Return ONLY valid JSON:
+{
+  "title": "Dish Name",
+  "description": "Short 1-line summary",
+  "servings": 2,
+  "ingredients": [{"display_name": "Low-Fat Paneer", "quantity": 250, "unit": "g", "raw_text": "250g paneer"}],
+  "steps": [{"order": 1, "instruction": "Saute onions in ghee until golden"}]
+}`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inlineData: {
+                    mimeType: mimeType || "audio/mp4",
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Gemini Audio error (${res.status}): ${errText.slice(0, 140) || "check your API key"}`);
+    }
+
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      throw new Error("Could not hear a recipe in that recording — try speaking a bit closer to the mic.");
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      title?: string;
+      description?: string;
+      servings?: number;
+      ingredients?: IngredientInput[];
+      steps?: RecipeStep[];
+    };
+
+    const ingredients = Array.isArray(parsed.ingredients) ? parsed.ingredients : [];
+    if (ingredients.length === 0) {
+      throw new Error("No ingredients were detected in your recording. Try naming quantities like '200g paneer, 1 tbsp ghee'.");
+    }
+
+    const steps: RecipeStep[] =
+      Array.isArray(parsed.steps) && parsed.steps.length > 0
+        ? parsed.steps
+        : [{ order: 1, instruction: "Dictated by voice — refine your method steps after cooking." }];
+
+    return this.createDish({
+      title: parsed.title?.trim() || titleHint.trim() || "Voice Recipe",
+      description: parsed.description?.trim() || "Dictated by voice via Gemini Audio",
+      status: "to_try",
+      tags: ["voice-note"],
+      servings: Number(parsed.servings) > 0 ? Number(parsed.servings) : 2,
+      commit_message: "Dictated via voice recording",
+      steps,
+      ingredients,
+    });
+  },
+
   async suggestTweaks(
     versionId: string,
     goal: "balanced" | "higher_protein" | "lower_calorie" = "balanced",

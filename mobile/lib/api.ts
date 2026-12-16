@@ -292,6 +292,11 @@ export const api = {
     return localEngine.importFromImage(base64Data, mimeType, geminiKey, titleHint);
   },
 
+  async importFromAudio(base64Data: string, mimeType: string, titleHint = "") {
+    const geminiKey = await getGeminiApiKey();
+    return localEngine.importFromAudio(base64Data, mimeType, geminiKey, titleHint);
+  },
+
   async suggestTweaks(
     versionId: string,
     goal: "balanced" | "higher_protein" | "lower_calorie" = "balanced"
