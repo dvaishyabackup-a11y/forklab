@@ -1,0 +1,21 @@
+# Environment files
+.env
+.env.local
+
+# Go binaries & test outputs
+backend/bin/
+*.exe
+*.out
+coverage.html
+
+# Node / Next.js & Expo Mobile
+frontend/node_modules/
+frontend/.next/
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/
