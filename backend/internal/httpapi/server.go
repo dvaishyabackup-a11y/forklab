@@ -14,6 +14,7 @@ import (
 	"github.com/forklab/backend/internal/advisor"
 	"github.com/forklab/backend/internal/auth"
 	"github.com/forklab/backend/internal/domain"
+	"github.com/forklab/backend/internal/gemini"
 	"github.com/forklab/backend/internal/importer"
 	"github.com/forklab/backend/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -125,6 +126,7 @@ func (s *Server) routes() chi.Router {
 
 			r.Get("/ingredients", s.handleSearchIngredients)
 			r.Post("/ingredients", s.handleCreateIngredient)
+			r.Post("/foods/estimate", s.handleEstimateFood)
 			r.Post("/recipes/preview", s.handlePreviewRecipe)
 
 			r.Get("/dishes", s.handleListDishes)
@@ -266,20 +268,101 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	uid := currentUserID(r)
-	user, err := s.repo.GetUserByID(r.Context(), uid)
-	if errors.Is(err, store.ErrNotFound) {
+	type userRes struct {
+		user store.UserAccount
+		err  error
+	}
+	uCh := make(chan userRes, 1)
+	qCh := make(chan store.AIQuotaStatus, 1)
+
+	go func() {
+		u, err := s.repo.GetUserByID(r.Context(), uid)
+		uCh <- userRes{user: u, err: err}
+	}()
+	go func() {
+		q, _ := s.repo.GetAIQuotaStatus(r.Context(), uid, s.opts.AIDailyLimit)
+		qCh <- q
+	}()
+
+	ur := <-uCh
+	quota := <-qCh
+
+	if errors.Is(ur.err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
 		return
 	}
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "failed to load user", err)
+	if ur.err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load user", ur.err)
 		return
 	}
-	quota, _ := s.repo.GetAIQuotaStatus(r.Context(), uid, s.opts.AIDailyLimit)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":     user,
+		"user":     ur.user,
 		"ai_quota": quota,
 	})
+}
+
+type estimateFoodRequest struct {
+	Query string `json:"query"`
+}
+
+type estimatedFoodResponse struct {
+	Label       string        `json:"label"`
+	ServingNote string        `json:"serving_note"`
+	Macros      domain.Macros `json:"macros"`
+}
+
+func (s *Server) handleEstimateFood(w http.ResponseWriter, r *http.Request) {
+	var req estimateFoodRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	query := strings.TrimSpace(req.Query)
+	if len(query) < 2 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a food name to estimate."})
+		return
+	}
+	if strings.TrimSpace(s.opts.GeminiAPIKey) == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Smart food lookup is unavailable right now."})
+		return
+	}
+
+	prompt := fmt.Sprintf(`You are a precision Indian & global nutritionist (IFCT 2017 & USDA FoodData Central).
+Estimate realistic nutrition for the exact food and portion described by the user: "%s"
+If no portion is given, assume 1 standard serving (e.g., 1 medium fruit, 1 katori/bowl, 1 plate, or 1 cup).
+Return ONLY valid JSON with this exact schema:
+{
+  "label": "Clean concise food name with portion (e.g. 2 Aloo Parathas with Curd)",
+  "serving_note": "Approximate gram weight or serving description (e.g. ~260g total)",
+  "macros": {
+    "kcal": 480,
+    "protein_g": 12.5,
+    "carbs_g": 64.0,
+    "fat_g": 18.5,
+    "fiber_g": 6.0
+  }
+}`, query)
+
+	raw, err := gemini.GenerateJSON(r.Context(), s.opts.GeminiAPIKey, []gemini.Part{{"text": prompt}}, 15*time.Second)
+	if err != nil {
+		s.logger.Warn("food estimate failed", "query", query, "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "Our nutrition estimator is busy right now — please try again in a few seconds.",
+		})
+		return
+	}
+
+	var parsed estimatedFoodResponse
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.Macros.Kcal <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "Could not estimate that food — try being a bit more specific (e.g. '1 bowl rajma chawal').",
+		})
+		return
+	}
+	if strings.TrimSpace(parsed.Label) == "" {
+		parsed.Label = query
+	}
+	writeJSON(w, http.StatusOK, parsed)
 }
 
 func (s *Server) handleSearchIngredients(w http.ResponseWriter, r *http.Request) {
@@ -427,10 +510,58 @@ func (s *Server) handleGetDish(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "failed to load dish", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+
+	// Find default head version so Dish Detail renders in a single round-trip.
+	var headID uuid.UUID
+	for _, b := range dish.Branches {
+		if dish.DefaultBranchID != nil && b.ID == *dish.DefaultBranchID && b.HeadVersionID != nil {
+			headID = *b.HeadVersionID
+			break
+		}
+	}
+	if headID == uuid.Nil && len(dish.Branches) > 0 && dish.Branches[0].HeadVersionID != nil {
+		headID = *dish.Branches[0].HeadVersionID
+	}
+	if headID == uuid.Nil && len(versions) > 0 {
+		headID = versions[0].ID
+	}
+
+	resp := map[string]any{
 		"dish":     dish,
 		"versions": versions,
-	})
+	}
+	if headID != uuid.Nil {
+		type verResult struct {
+			ver domain.RecipeVersion
+			err error
+		}
+		type logResult struct {
+			logs []domain.CookLog
+			err  error
+		}
+		verCh := make(chan verResult, 1)
+		logCh := make(chan logResult, 1)
+		go func() {
+			v, e := s.repo.GetVersionWithIngredients(r.Context(), headID)
+			verCh <- verResult{ver: v, err: e}
+		}()
+		go func() {
+			l, e := s.repo.ListCookLogs(r.Context(), headID)
+			logCh <- logResult{logs: l, err: e}
+		}()
+		vr := <-verCh
+		lr := <-logCh
+		if vr.err == nil {
+			resp["active_version"] = vr.ver
+		}
+		if lr.err == nil {
+			resp["cook_logs"] = lr.logs
+		} else {
+			resp["cook_logs"] = []domain.CookLog{}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type createBranchRequest struct {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,14 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, getAuthToken, getCachedUser } from "@/lib/api";
+import {
+  api,
+  getAuthToken,
+  getCachedDailySummarySync,
+  getCachedQuotaSync,
+  getCachedUser,
+  getCachedUserSync,
+} from "@/lib/api";
 import type { AIQuotaStatus, UserAccount } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
 
@@ -25,20 +32,28 @@ function getInitials(name?: string, email?: string): string {
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const [user, setUser] = useState<UserAccount | null>(null);
-  const [aiQuota, setAiQuota] = useState<AIQuotaStatus>({
-    used: 0,
-    limit: 15,
-    remaining: 15,
-  });
-  const [loadingProfile, setLoadingProfile] = useState(true);
+  const initialUser = getCachedUserSync();
+  const initialDaily = getCachedDailySummarySync();
+  const [user, setUser] = useState<UserAccount | null>(initialUser);
+  const [aiQuota, setAiQuota] = useState<AIQuotaStatus>(
+    getCachedQuotaSync() || { used: 0, limit: 200, remaining: 200 }
+  );
+  const [loadingProfile, setLoadingProfile] = useState(!initialUser);
   const [savedToast, setSavedToast] = useState("");
 
   // Daily goals
-  const [kcal, setKcal] = useState("2000");
-  const [protein, setProtein] = useState("140");
-  const [carbs, setCarbs] = useState("220");
-  const [fat, setFat] = useState("65");
+  const [kcal, setKcal] = useState(
+    initialDaily?.targets ? String(initialDaily.targets.daily_kcal_target) : "2000"
+  );
+  const [protein, setProtein] = useState(
+    initialDaily?.targets ? String(initialDaily.targets.protein_target_g) : "140"
+  );
+  const [carbs, setCarbs] = useState(
+    initialDaily?.targets ? String(initialDaily.targets.carbs_target_g) : "220"
+  );
+  const [fat, setFat] = useState(
+    initialDaily?.targets ? String(initialDaily.targets.fat_target_g) : "65"
+  );
 
   const refreshAll = useCallback(async () => {
     const tok = await getAuthToken();
@@ -51,6 +66,7 @@ export default function ProfileScreen() {
     const cached = await getCachedUser();
     if (cached) {
       setUser(cached);
+      setLoadingProfile(false);
     }
 
     const [meRes, summaryRes] = await Promise.allSettled([
@@ -79,10 +95,6 @@ export default function ProfileScreen() {
     setLoadingProfile(false);
   }, [router]);
 
-  useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
-
   useFocusEffect(
     useCallback(() => {
       refreshAll();
@@ -92,7 +104,7 @@ export default function ProfileScreen() {
   async function handleLogout() {
     await api.logout();
     setUser(null);
-    setAiQuota({ used: 0, limit: 15, remaining: 15 });
+    setAiQuota({ used: 0, limit: 200, remaining: 200 });
     router.replace("/auth");
   }
 

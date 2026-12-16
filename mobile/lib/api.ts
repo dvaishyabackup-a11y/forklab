@@ -29,8 +29,17 @@ const STORAGE_MODE_KEY = "forklab_storage_mode";
 const STORAGE_GEMINI_KEY = "forklab_gemini_api_key";
 const STORAGE_AUTH_TOKEN_KEY = "forklab_auth_token";
 const STORAGE_AUTH_USER_KEY = "forklab_auth_user";
+const STORAGE_CACHE_DISHES_KEY = "forklab_cache_dishes_v1";
+const STORAGE_CACHE_DAILY_KEY = "forklab_cache_daily_v1";
 
 export type StorageMode = "local" | "remote";
+
+export interface DishDetailResponse {
+  dish: Dish;
+  versions: RecipeVersion[];
+  active_version?: RecipeVersion;
+  cook_logs?: CookLog[];
+}
 
 export function getDefaultApiUrl(): string {
   if (process.env.EXPO_PUBLIC_API_URL) {
@@ -44,6 +53,59 @@ let cachedBaseUrl: string | null = null;
 let cachedGeminiKey: string | null = null;
 let cachedAuthToken: string | null = null;
 let cachedAuthUser: UserAccount | null = null;
+let cachedMeQuota: AIQuotaStatus | null = null;
+let cachedDishesList: DishSummary[] | null = null;
+let cachedDailySummary: DailySummary | null = null;
+let cachedIngredientsCatalog: Ingredient[] | null = null;
+const cachedDishDetails = new Map<string, DishDetailResponse>();
+
+function clearSessionCaches() {
+  cachedAuthUser = null;
+  cachedMeQuota = null;
+  cachedDishesList = null;
+  cachedDailySummary = null;
+  cachedDishDetails.clear();
+}
+
+export function getCachedDishesSync(): DishSummary[] | null {
+  return cachedDishesList;
+}
+
+export async function hydrateCachedDishes(): Promise<DishSummary[] | null> {
+  if (cachedDishesList) return cachedDishesList;
+  try {
+    const raw = await AsyncStorage.getItem(STORAGE_CACHE_DISHES_KEY);
+    if (!raw) return null;
+    cachedDishesList = JSON.parse(raw) as DishSummary[];
+    return cachedDishesList;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedDailySummarySync(): DailySummary | null {
+  return cachedDailySummary;
+}
+
+export async function hydrateCachedDailySummary(): Promise<DailySummary | null> {
+  if (cachedDailySummary) return cachedDailySummary;
+  try {
+    const raw = await AsyncStorage.getItem(STORAGE_CACHE_DAILY_KEY);
+    if (!raw) return null;
+    cachedDailySummary = JSON.parse(raw) as DailySummary;
+    return cachedDailySummary;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedQuotaSync(): AIQuotaStatus | null {
+  return cachedMeQuota;
+}
+
+export function getCachedDishDetailSync(dishId: string): DishDetailResponse | null {
+  return cachedDishDetails.get(dishId) || null;
+}
 
 export async function getStorageMode(): Promise<StorageMode> {
   if (cachedMode) return cachedMode;
@@ -91,8 +153,13 @@ export async function setAuthToken(token: string): Promise<void> {
   if (cachedAuthToken) {
     await AsyncStorage.setItem(STORAGE_AUTH_TOKEN_KEY, cachedAuthToken);
   } else {
-    cachedAuthUser = null;
-    await AsyncStorage.multiRemove([STORAGE_AUTH_TOKEN_KEY, STORAGE_AUTH_USER_KEY]);
+    clearSessionCaches();
+    await AsyncStorage.multiRemove([
+      STORAGE_AUTH_TOKEN_KEY,
+      STORAGE_AUTH_USER_KEY,
+      STORAGE_CACHE_DISHES_KEY,
+      STORAGE_CACHE_DAILY_KEY,
+    ]);
   }
 }
 
@@ -106,6 +173,10 @@ export async function getCachedUser(): Promise<UserAccount | null> {
   } catch {
     return null;
   }
+}
+
+export function getCachedUserSync(): UserAccount | null {
+  return cachedAuthUser;
 }
 
 async function setCachedUser(user: UserAccount | null): Promise<void> {
@@ -228,7 +299,30 @@ export const api = {
     if (res?.user) {
       await setCachedUser(res.user);
     }
+    if (res?.ai_quota) {
+      cachedMeQuota = res.ai_quota;
+    }
     return res;
+  },
+
+  async getAllIngredients() {
+    if (cachedIngredientsCatalog && cachedIngredientsCatalog.length > 0) {
+      return cachedIngredientsCatalog;
+    }
+    const res = await this.searchIngredients("", 100);
+    cachedIngredientsCatalog = res.ingredients || [];
+    return cachedIngredientsCatalog;
+  },
+
+  async estimateFood(query: string) {
+    return remoteRequest<{
+      label: string;
+      serving_note: string;
+      macros: Macros;
+    }>("/api/v1/foods/estimate", {
+      method: "POST",
+      body: JSON.stringify({ query }),
+    });
   },
 
   async searchIngredients(query = "", limit = 30) {
@@ -262,12 +356,17 @@ export const api = {
       ),
       loadPhotoMap(),
     ]);
+    const hydrated = (res.dishes || []).map((d) => ({
+      ...d,
+      photo_uri: d.photo_uri || photoMap[d.id] || "",
+    }));
+    if (!opts?.status && !opts?.fitsRemaining) {
+      cachedDishesList = hydrated;
+      AsyncStorage.setItem(STORAGE_CACHE_DISHES_KEY, JSON.stringify(hydrated)).catch(() => {});
+    }
     return {
       ...res,
-      dishes: (res.dishes || []).map((d) => ({
-        ...d,
-        photo_uri: d.photo_uri || photoMap[d.id] || "",
-      })),
+      dishes: hydrated,
     };
   },
 
@@ -292,40 +391,68 @@ export const api = {
       await saveDishPhotoLocal(res.dish.id, payload.photo_uri);
       res.dish.photo_uri = payload.photo_uri;
     }
+    if (res.dish?.id) {
+      cachedDishDetails.set(res.dish.id, {
+        dish: res.dish,
+        versions: res.initial_version ? [res.initial_version] : [],
+        active_version: res.initial_version,
+        cook_logs: [],
+      });
+    }
     return res;
   },
 
   async updateDishPhoto(dishId: string, photoUri: string) {
     await saveDishPhotoLocal(dishId, photoUri);
+    const existing = cachedDishDetails.get(dishId);
+    if (existing) {
+      cachedDishDetails.set(dishId, {
+        ...existing,
+        dish: { ...existing.dish, photo_uri: photoUri },
+      });
+    }
+    if (cachedDishesList) {
+      cachedDishesList = cachedDishesList.map((d) =>
+        d.id === dishId ? { ...d, photo_uri: photoUri } : d
+      );
+    }
     if (await isLocal()) {
       return localEngine.updateDishPhoto(dishId, photoUri);
     }
     return { photo_uri: photoUri };
   },
 
-  async getDish(dishId: string) {
+  async getDish(dishId: string): Promise<DishDetailResponse> {
     if (await isLocal()) return localEngine.getDish(dishId);
     const [res, photoMap] = await Promise.all([
-      remoteRequest<{ dish: Dish; versions: RecipeVersion[] }>(`/api/v1/dishes/${dishId}`),
+      remoteRequest<DishDetailResponse>(`/api/v1/dishes/${dishId}`),
       loadPhotoMap(),
     ]);
     if (res.dish && !res.dish.photo_uri && photoMap[dishId]) {
       res.dish.photo_uri = photoMap[dishId];
     }
+    cachedDishDetails.set(dishId, res);
     return res;
   },
 
   async deleteDish(dishId: string) {
     if (await isLocal()) return;
-    return remoteRequest<void>(`/api/v1/dishes/${dishId}`, { method: "DELETE" });
+    await remoteRequest<void>(`/api/v1/dishes/${dishId}`, { method: "DELETE" });
+    cachedDishDetails.delete(dishId);
+    if (cachedDishesList) {
+      cachedDishesList = cachedDishesList.filter((d) => d.id !== dishId);
+      AsyncStorage.setItem(STORAGE_CACHE_DISHES_KEY, JSON.stringify(cachedDishesList)).catch(() => {});
+    }
   },
 
   async createBranch(dishId: string, name: string, fromVersionId?: string) {
     if (await isLocal()) return localEngine.createBranch(dishId, name, fromVersionId);
-    return remoteRequest<Branch>(`/api/v1/dishes/${dishId}/branches`, {
+    const b = await remoteRequest<Branch>(`/api/v1/dishes/${dishId}/branches`, {
       method: "POST",
       body: JSON.stringify({ name, from_version_id: fromVersionId }),
     });
+    cachedDishDetails.delete(dishId);
+    return b;
   },
 
   async createVersion(
@@ -340,10 +467,12 @@ export const api = {
     }
   ) {
     if (await isLocal()) return localEngine.createVersion(dishId, payload);
-    return remoteRequest<RecipeVersion>(`/api/v1/dishes/${dishId}/versions`, {
+    const ver = await remoteRequest<RecipeVersion>(`/api/v1/dishes/${dishId}/versions`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
+    cachedDishDetails.delete(dishId);
+    return ver;
   },
 
   async getVersion(versionId: string, servings?: number) {
@@ -376,7 +505,12 @@ export const api = {
   async getDailySummary(date?: string) {
     if (await isLocal()) return localEngine.getDailySummary(date);
     const qs = date ? `?date=${date}` : "";
-    return remoteRequest<DailySummary>(`/api/v1/daily-logs${qs}`);
+    const res = await remoteRequest<DailySummary>(`/api/v1/daily-logs${qs}`);
+    if (!date) {
+      cachedDailySummary = res;
+      AsyncStorage.setItem(STORAGE_CACHE_DAILY_KEY, JSON.stringify(res)).catch(() => {});
+    }
+    return res;
   },
 
   async logMeal(payload: {
@@ -402,10 +536,14 @@ export const api = {
 
   async updateTargets(targets: Omit<UserTargets, "user_id" | "display_name">) {
     if (await isLocal()) return localEngine.updateTargets(targets);
-    return remoteRequest<UserTargets>("/api/v1/user/targets", {
+    const updated = await remoteRequest<UserTargets>("/api/v1/user/targets", {
       method: "PUT",
       body: JSON.stringify(targets),
     });
+    if (cachedDailySummary) {
+      cachedDailySummary = { ...cachedDailySummary, targets: updated };
+    }
+    return updated;
   },
 
   async importReel(sourceUrl: string, caption: string) {
@@ -429,13 +567,23 @@ export const api = {
       const geminiKey = await getGeminiApiKey();
       return localEngine.importFromImage(base64Data, mimeType, geminiKey, titleHint);
     }
-    return remoteRequest<{ dish: Dish; initial_version: RecipeVersion; ai_quota?: AIQuotaStatus }>(
+    const res = await remoteRequest<{ dish: Dish; initial_version: RecipeVersion; ai_quota?: AIQuotaStatus }>(
       "/api/v1/imports/image",
       {
         method: "POST",
         body: JSON.stringify({ base64_data: base64Data, mime_type: mimeType, title_hint: titleHint }),
       }
     );
+    if (res.ai_quota) cachedMeQuota = res.ai_quota;
+    if (res.dish?.id) {
+      cachedDishDetails.set(res.dish.id, {
+        dish: res.dish,
+        versions: res.initial_version ? [res.initial_version] : [],
+        active_version: res.initial_version,
+        cook_logs: [],
+      });
+    }
+    return res;
   },
 
   async importFromAudio(base64Data: string, mimeType: string, titleHint = "") {
@@ -443,13 +591,23 @@ export const api = {
       const geminiKey = await getGeminiApiKey();
       return localEngine.importFromAudio(base64Data, mimeType, geminiKey, titleHint);
     }
-    return remoteRequest<{ dish: Dish; initial_version: RecipeVersion; ai_quota?: AIQuotaStatus }>(
+    const res = await remoteRequest<{ dish: Dish; initial_version: RecipeVersion; ai_quota?: AIQuotaStatus }>(
       "/api/v1/imports/audio",
       {
         method: "POST",
         body: JSON.stringify({ base64_data: base64Data, mime_type: mimeType, title_hint: titleHint }),
       }
     );
+    if (res.ai_quota) cachedMeQuota = res.ai_quota;
+    if (res.dish?.id) {
+      cachedDishDetails.set(res.dish.id, {
+        dish: res.dish,
+        versions: res.initial_version ? [res.initial_version] : [],
+        active_version: res.initial_version,
+        cook_logs: [],
+      });
+    }
+    return res;
   },
 
   async suggestTweaks(

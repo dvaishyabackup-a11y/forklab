@@ -313,55 +313,136 @@ func (s *Store) GetDailySummary(ctx context.Context, userID uuid.UUID, date stri
 		date = time.Now().Format("2006-01-02")
 	}
 
-	targets, err := s.GetUserTargets(ctx, userID)
-	if err != nil {
-		return domain.DailySummary{}, err
+	type targetsRes struct {
+		targets domain.UserTargets
+		err     error
+	}
+	type mealsRes struct {
+		meals     []domain.DailyMealLog
+		consumed  domain.Macros
+		totalCost float64
+		err       error
+	}
+	type trendRes struct {
+		trend []domain.DailyTrendPoint
+		err   error
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, user_id, log_date, meal_slot, version_id, label, servings,
-		       snapshot_kcal, snapshot_protein_g, snapshot_carbs_g, snapshot_fat_g, snapshot_fiber_g, snapshot_cost_inr,
-		       logged_at
-		FROM daily_meal_logs
-		WHERE user_id = $1 AND log_date = $2::date
-		ORDER BY logged_at ASC
-	`, userID, date)
-	if err != nil {
-		return domain.DailySummary{}, fmt.Errorf("list daily logs: %w", err)
-	}
-	defer rows.Close()
+	tCh := make(chan targetsRes, 1)
+	mCh := make(chan mealsRes, 1)
+	trCh := make(chan trendRes, 1)
 
-	meals := make([]domain.DailyMealLog, 0)
-	var consumed domain.Macros
-	var totalCost float64
+	go func() {
+		t, err := s.GetUserTargets(ctx, userID)
+		tCh <- targetsRes{targets: t, err: err}
+	}()
 
-	for rows.Next() {
-		var m domain.DailyMealLog
-		var d time.Time
-		if err := rows.Scan(
-			&m.ID, &m.UserID, &d, &m.MealSlot, &m.VersionID, &m.Label, &m.Servings,
-			&m.SnapshotMacros.Kcal, &m.SnapshotMacros.ProteinG, &m.SnapshotMacros.CarbsG,
-			&m.SnapshotMacros.FatG, &m.SnapshotMacros.FiberG, &m.SnapshotCostINR,
-			&m.LoggedAt,
-		); err != nil {
-			return domain.DailySummary{}, err
+	go func() {
+		rows, err := s.pool.Query(ctx, `
+			SELECT id, user_id, log_date, meal_slot, version_id, label, servings,
+			       snapshot_kcal, snapshot_protein_g, snapshot_carbs_g, snapshot_fat_g, snapshot_fiber_g, snapshot_cost_inr,
+			       logged_at
+			FROM daily_meal_logs
+			WHERE user_id = $1 AND log_date = $2::date
+			ORDER BY logged_at ASC
+		`, userID, date)
+		if err != nil {
+			mCh <- mealsRes{err: fmt.Errorf("list daily logs: %w", err)}
+			return
 		}
-		m.LogDate = d.Format("2006-01-02")
-		meals = append(meals, m)
-		consumed.Kcal += m.SnapshotMacros.Kcal
-		consumed.ProteinG += m.SnapshotMacros.ProteinG
-		consumed.CarbsG += m.SnapshotMacros.CarbsG
-		consumed.FatG += m.SnapshotMacros.FatG
-		consumed.FiberG += m.SnapshotMacros.FiberG
-		totalCost += m.SnapshotCostINR
+		defer rows.Close()
+
+		meals := make([]domain.DailyMealLog, 0)
+		var consumed domain.Macros
+		var totalCost float64
+
+		for rows.Next() {
+			var m domain.DailyMealLog
+			var d time.Time
+			if err := rows.Scan(
+				&m.ID, &m.UserID, &d, &m.MealSlot, &m.VersionID, &m.Label, &m.Servings,
+				&m.SnapshotMacros.Kcal, &m.SnapshotMacros.ProteinG, &m.SnapshotMacros.CarbsG,
+				&m.SnapshotMacros.FatG, &m.SnapshotMacros.FiberG, &m.SnapshotCostINR,
+				&m.LoggedAt,
+			); err != nil {
+				mCh <- mealsRes{err: err}
+				return
+			}
+			m.LogDate = d.Format("2006-01-02")
+			meals = append(meals, m)
+			consumed.Kcal += m.SnapshotMacros.Kcal
+			consumed.ProteinG += m.SnapshotMacros.ProteinG
+			consumed.CarbsG += m.SnapshotMacros.CarbsG
+			consumed.FatG += m.SnapshotMacros.FatG
+			consumed.FiberG += m.SnapshotMacros.FiberG
+			totalCost += m.SnapshotCostINR
+		}
+		if err := rows.Err(); err != nil {
+			mCh <- mealsRes{err: err}
+			return
+		}
+		mCh <- mealsRes{meals: meals, consumed: consumed, totalCost: totalCost}
+	}()
+
+	go func() {
+		tRows, err := s.pool.Query(ctx, `
+			SELECT d::date AS day,
+			       COALESCE(SUM(m.snapshot_kcal), 0),
+			       COALESCE(SUM(m.snapshot_protein_g), 0),
+			       COALESCE(SUM(m.snapshot_carbs_g), 0),
+			       COALESCE(SUM(m.snapshot_fat_g), 0),
+			       COALESCE(SUM(m.snapshot_cost_inr), 0)
+			FROM generate_series($2::date - INTERVAL '6 days', $2::date, INTERVAL '1 day') AS d
+			LEFT JOIN daily_meal_logs m
+			  ON m.user_id = $1 AND m.log_date = d::date
+			GROUP BY d
+			ORDER BY d ASC
+		`, userID, date)
+		if err != nil {
+			trCh <- trendRes{err: fmt.Errorf("7d trend: %w", err)}
+			return
+		}
+		defer tRows.Close()
+
+		trend := make([]domain.DailyTrendPoint, 0, 7)
+		for tRows.Next() {
+			var pt domain.DailyTrendPoint
+			var d time.Time
+			if err := tRows.Scan(&d, &pt.Kcal, &pt.ProteinG, &pt.CarbsG, &pt.FatG, &pt.CostINR); err != nil {
+				trCh <- trendRes{err: err}
+				return
+			}
+			pt.Date = d.Format("2006-01-02")
+			trend = append(trend, pt)
+		}
+		if err := tRows.Err(); err != nil {
+			trCh <- trendRes{err: err}
+			return
+		}
+		trCh <- trendRes{trend: trend}
+	}()
+
+	trTargets := <-tCh
+	trMeals := <-mCh
+	trTrend := <-trCh
+
+	if trTargets.err != nil {
+		return domain.DailySummary{}, trTargets.err
+	}
+	if trMeals.err != nil {
+		return domain.DailySummary{}, trMeals.err
+	}
+	if trTrend.err != nil {
+		return domain.DailySummary{}, trTrend.err
 	}
 
-	consumed = domain.Macros{
-		Kcal:     round2(consumed.Kcal),
-		ProteinG: round2(consumed.ProteinG),
-		CarbsG:   round2(consumed.CarbsG),
-		FatG:     round2(consumed.FatG),
-		FiberG:   round2(consumed.FiberG),
+	targets := trTargets.targets
+	consumed := domain.Macros{
+		Kcal:     round2(trMeals.consumed.Kcal),
+		ProteinG: round2(trMeals.consumed.ProteinG),
+		CarbsG:   round2(trMeals.consumed.CarbsG),
+		FatG:     round2(trMeals.consumed.FatG),
+		FiberG:   round2(trMeals.consumed.FiberG),
 	}
 	remaining := domain.Macros{
 		Kcal:     round2(math.Max(0, targets.DailyKcal-consumed.Kcal)),
@@ -370,44 +451,14 @@ func (s *Store) GetDailySummary(ctx context.Context, userID uuid.UUID, date stri
 		FatG:     round2(math.Max(0, targets.FatG-consumed.FatG)),
 	}
 
-	// 7-day consistency rollup ending on `date`
-	tRows, err := s.pool.Query(ctx, `
-		SELECT d::date AS day,
-		       COALESCE(SUM(m.snapshot_kcal), 0),
-		       COALESCE(SUM(m.snapshot_protein_g), 0),
-		       COALESCE(SUM(m.snapshot_carbs_g), 0),
-		       COALESCE(SUM(m.snapshot_fat_g), 0),
-		       COALESCE(SUM(m.snapshot_cost_inr), 0)
-		FROM generate_series($2::date - INTERVAL '6 days', $2::date, INTERVAL '1 day') AS d
-		LEFT JOIN daily_meal_logs m
-		  ON m.user_id = $1 AND m.log_date = d::date
-		GROUP BY d
-		ORDER BY d ASC
-	`, userID, date)
-	if err != nil {
-		return domain.DailySummary{}, fmt.Errorf("7d trend: %w", err)
-	}
-	defer tRows.Close()
-
-	trend := make([]domain.DailyTrendPoint, 0, 7)
-	for tRows.Next() {
-		var pt domain.DailyTrendPoint
-		var d time.Time
-		if err := tRows.Scan(&d, &pt.Kcal, &pt.ProteinG, &pt.CarbsG, &pt.FatG, &pt.CostINR); err != nil {
-			return domain.DailySummary{}, err
-		}
-		pt.Date = d.Format("2006-01-02")
-		trend = append(trend, pt)
-	}
-
 	return domain.DailySummary{
 		Date:      date,
 		Targets:   targets,
 		Consumed:  consumed,
 		Remaining: remaining,
-		TotalCost: round2(totalCost),
-		Meals:     meals,
-		Trend7d:   trend,
+		TotalCost: round2(trMeals.totalCost),
+		Meals:     trMeals.meals,
+		Trend7d:   trTrend.trend,
 	}, nil
 }
 

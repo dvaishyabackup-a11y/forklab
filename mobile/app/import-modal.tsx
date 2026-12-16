@@ -67,8 +67,8 @@ export default function ImportModalScreen() {
   const [sharedBanner, setSharedBanner] = useState("");
   const [aiQuota, setAiQuota] = useState<AIQuotaStatus>({
     used: 0,
-    limit: 15,
-    remaining: 15,
+    limit: 200,
+    remaining: 200,
   });
 
   // Voice recording state

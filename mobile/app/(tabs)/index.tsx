@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -14,7 +14,14 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, getAuthToken } from "@/lib/api";
+import {
+  api,
+  getAuthToken,
+  getCachedDailySummarySync,
+  getCachedDishesSync,
+  hydrateCachedDailySummary,
+  hydrateCachedDishes,
+} from "@/lib/api";
 import { resolveDishPhoto } from "@/lib/dishPhotos";
 import type { DailySummary, DishSummary } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
@@ -38,14 +45,16 @@ function statusMeta(status: DishSummary["status"]) {
 
 export default function KitchenLibraryScreen() {
   const router = useRouter();
-  const [dishes, setDishes] = useState<DishSummary[]>([]);
-  const [daily, setDaily] = useState<DailySummary | null>(null);
+  const initialDishes = getCachedDishesSync();
+  const [dishes, setDishes] = useState<DishSummary[]>(initialDishes || []);
+  const [daily, setDaily] = useState<DailySummary | null>(getCachedDailySummarySync());
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [fitsRemaining, setFitsRemaining] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialDishes === null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const hasHydratedRef = useRef(initialDishes !== null);
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -56,8 +65,26 @@ export default function KitchenLibraryScreen() {
         router.replace("/auth");
         return;
       }
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+
+      // Hydrate from AsyncStorage on cold app start before network returns
+      if (!hasHydratedRef.current && !statusFilter && !fitsRemaining) {
+        const [diskDishes, diskDaily] = await Promise.all([
+          hydrateCachedDishes(),
+          hydrateCachedDailySummary(),
+        ]);
+        if (diskDishes) {
+          setDishes(diskDishes);
+          hasHydratedRef.current = true;
+          setLoading(false);
+        }
+        if (diskDaily) setDaily(diskDaily);
+      }
+
+      if (isRefresh) {
+        setRefreshing(true);
+      } else if (!hasHydratedRef.current) {
+        setLoading(true);
+      }
       setError("");
       try {
         const [dishRes, dailyRes] = await Promise.all([
@@ -66,13 +93,14 @@ export default function KitchenLibraryScreen() {
         ]);
         setDishes(dishRes.dishes || []);
         setDaily(dailyRes);
+        hasHydratedRef.current = true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Could not load recipes.";
         if (msg.toLowerCase().includes("authorization")) {
           router.replace("/auth");
           return;
         }
-        setError(msg);
+        if (!hasHydratedRef.current) setError(msg);
       } finally {
         setLoading(false);
         setRefreshing(false);

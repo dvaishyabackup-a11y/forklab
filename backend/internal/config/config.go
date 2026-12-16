@@ -29,6 +29,10 @@ func Load() Config {
 	if isServerless {
 		defaultRedisAddr = ""
 	}
+	aiLimit := getIntEnv("AI_DAILY_LIMIT", 200)
+	if aiLimit < 200 {
+		aiLimit = 200
+	}
 	return Config{
 		Port:             getEnv("PORT", "8080"),
 		Env:              env,
@@ -38,7 +42,7 @@ func Load() Config {
 		GeminiAPIKey:     os.Getenv("GEMINI_API_KEY"),
 		JWTSecret:        getEnv("JWT_SECRET", "forklab-dev-jwt-secret-change-in-prod"),
 		AuthRequired:     getBoolEnv("AUTH_REQUIRED", env == "production"),
-		AIDailyLimit:     getIntEnv("AI_DAILY_LIMIT", 15),
+		AIDailyLimit:     aiLimit,
 		AutoMigrate:      getBoolEnv("AUTO_MIGRATE", true),
 		InlineImportMode: getBoolEnv("INLINE_IMPORT_MODE", isServerless),
 	}

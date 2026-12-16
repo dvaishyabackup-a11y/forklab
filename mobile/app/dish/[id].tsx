@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -15,7 +15,7 @@ import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons } from "@expo/vector-icons";
-import { api } from "@/lib/api";
+import { api, getCachedDishDetailSync } from "@/lib/api";
 import { resolveDishPhoto } from "@/lib/dishPhotos";
 import type {
   CookLog,
@@ -48,15 +48,25 @@ export default function DishDetailScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [dish, setDish] = useState<Dish | null>(null);
-  const [versions, setVersions] = useState<RecipeVersion[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState("");
-  const [selectedVersionId, setSelectedVersionId] = useState("");
-  const [activeVersion, setActiveVersion] = useState<RecipeVersion | null>(null);
-  const [scaleServings, setScaleServings] = useState(2);
-  const [cookLogs, setCookLogs] = useState<CookLog[]>([]);
+  const cachedDetail = id ? getCachedDishDetailSync(id) : null;
+  const cachedDefBranch =
+    cachedDetail?.dish.branches?.find((b) => b.id === cachedDetail.dish.default_branch_id) ||
+    cachedDetail?.dish.branches?.[0];
+  const cachedHeadVersion = cachedDetail?.active_version || null;
+
+  const [dish, setDish] = useState<Dish | null>(cachedDetail?.dish || null);
+  const [versions, setVersions] = useState<RecipeVersion[]>(cachedDetail?.versions || []);
+  const [selectedBranchId, setSelectedBranchId] = useState(cachedDefBranch?.id || "");
+  const [selectedVersionId, setSelectedVersionId] = useState(
+    cachedHeadVersion?.id || cachedDefBranch?.head_version_id || ""
+  );
+  const [activeVersion, setActiveVersion] = useState<RecipeVersion | null>(cachedHeadVersion);
+  const [scaleServings, setScaleServings] = useState(cachedHeadVersion?.servings || 2);
+  const [cookLogs, setCookLogs] = useState<CookLog[]>(cachedDetail?.cook_logs || []);
   const [tab, setTab] = useState<"recipe" | "healthier" | "compare">("recipe");
   const [error, setError] = useState("");
+  const selectedBranchRef = useRef(cachedDefBranch?.id || "");
+  const hydratedVersionIdRef = useRef(cachedHeadVersion?.id || "");
 
   // Bottom sheets
   const [logSheetOpen, setLogSheetOpen] = useState(false);
@@ -77,9 +87,24 @@ export default function DishDetailScreen() {
 
   // Edit / Save New Version modal
   const [commitMsg, setCommitMsg] = useState("");
-  const [editServings, setEditServings] = useState("2");
-  const [editSteps, setEditSteps] = useState("");
-  const [editItems, setEditItems] = useState<IngredientInput[]>([]);
+  const [editServings, setEditServings] = useState(
+    cachedHeadVersion ? String(cachedHeadVersion.servings) : "2"
+  );
+  const [editSteps, setEditSteps] = useState(
+    cachedHeadVersion
+      ? (cachedHeadVersion.steps || []).map((s) => `${s.order}. ${s.instruction}`).join("\n")
+      : ""
+  );
+  const [editItems, setEditItems] = useState<IngredientInput[]>(
+    cachedHeadVersion
+      ? (cachedHeadVersion.ingredients || []).map((vi) => ({
+          ingredient_id: vi.ingredient_id,
+          display_name: vi.display_name,
+          quantity: vi.quantity,
+          unit: vi.unit,
+        }))
+      : []
+  );
   const [ingQuery, setIngQuery] = useState("");
   const [ingOptions, setIngOptions] = useState<Ingredient[]>([]);
   const [preview, setPreview] = useState<RecipeSummary | null>(null);
@@ -88,6 +113,23 @@ export default function DishDetailScreen() {
   const [diffFromId, setDiffFromId] = useState("");
   const [diffToId, setDiffToId] = useState("");
   const [diffResult, setDiffResult] = useState<VersionDiff | null>(null);
+
+  const applyVersionState = useCallback((ver: RecipeVersion, logs: CookLog[]) => {
+    hydratedVersionIdRef.current = ver.id;
+    setActiveVersion(ver);
+    setScaleServings(ver.servings);
+    setCookLogs(logs);
+    setEditServings(String(ver.servings));
+    setEditSteps((ver.steps || []).map((s) => `${s.order}. ${s.instruction}`).join("\n"));
+    setEditItems(
+      (ver.ingredients || []).map((vi) => ({
+        ingredient_id: vi.ingredient_id,
+        display_name: vi.display_name,
+        quantity: vi.quantity,
+        unit: vi.unit,
+      }))
+    );
+  }, []);
 
   const loadDish = useCallback(async () => {
     if (!id) return;
@@ -100,10 +142,17 @@ export default function DishDetailScreen() {
       const defBranch =
         res.dish.branches?.find((b) => b.id === res.dish.default_branch_id) ||
         res.dish.branches?.[0];
-      if (defBranch && !selectedBranchId) {
+      if (defBranch && !selectedBranchRef.current) {
+        selectedBranchRef.current = defBranch.id;
         setSelectedBranchId(defBranch.id);
-        if (defBranch.head_version_id) setSelectedVersionId(defBranch.head_version_id);
+        const headId = res.active_version?.id || defBranch.head_version_id || "";
+        if (headId) setSelectedVersionId(headId);
       }
+
+      if (res.active_version) {
+        applyVersionState(res.active_version, res.cook_logs || []);
+      }
+
       if (res.versions?.length >= 2) {
         setDiffFromId((prev) => prev || res.versions[res.versions.length - 1].id);
         setDiffToId((prev) => prev || res.versions[0].id);
@@ -114,37 +163,25 @@ export default function DishDetailScreen() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load recipe");
     }
-  }, [id, navigation, selectedBranchId]);
+  }, [id, navigation, applyVersionState]);
 
   useEffect(() => {
     loadDish();
   }, [loadDish]);
 
   useEffect(() => {
-    if (!selectedVersionId) return;
+    if (!selectedVersionId || selectedVersionId === hydratedVersionIdRef.current) return;
     let active = true;
     Promise.all([api.getVersion(selectedVersionId), api.listCookLogs(selectedVersionId)])
       .then(([ver, logsRes]) => {
         if (!active) return;
-        setActiveVersion(ver);
-        setScaleServings(ver.servings);
-        setCookLogs(logsRes.cook_logs || []);
-        setEditServings(String(ver.servings));
-        setEditSteps((ver.steps || []).map((s) => `${s.order}. ${s.instruction}`).join("\n"));
-        setEditItems(
-          (ver.ingredients || []).map((vi) => ({
-            ingredient_id: vi.ingredient_id,
-            display_name: vi.display_name,
-            quantity: vi.quantity,
-            unit: vi.unit,
-          }))
-        );
+        applyVersionState(ver, logsRes.cook_logs || []);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [selectedVersionId]);
+  }, [selectedVersionId, applyVersionState]);
 
   useEffect(() => {
     if (!editorOpen) return;
