@@ -1,16 +1,14 @@
 package importer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/forklab/backend/internal/domain"
+	"github.com/forklab/backend/internal/gemini"
 )
 
 // ExtractRecipeFromMedia uses Gemini 2.0 Flash multimodal (image or audio) on the server
@@ -62,67 +60,21 @@ Return ONLY valid JSON:
   "steps": [{"order": 1, "instruction": "Cooking step"}]
 }`, roleDesc, strings.Join(libraryNames, ", "), hintLine)
 
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{
-				"parts": []map[string]any{
-					{"text": prompt},
-					{
-						"inlineData": map[string]string{
-							"mimeType": mimeType,
-							"data":     base64Data,
-						},
-					},
-				},
+	rawText, err := gemini.GenerateJSON(ctx, geminiAPIKey, []gemini.Part{
+		{"text": prompt},
+		{
+			"inlineData": map[string]string{
+				"mimeType": mimeType,
+				"data":     base64Data,
 			},
 		},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-			"temperature":      0.1,
-		},
-	}
-
-	rawBody, err := json.Marshal(payload)
+	}, 35*time.Second)
 	if err != nil {
 		return ExtractedRecipe{}, err
-	}
-
-	endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiAPIKey
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return ExtractedRecipe{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := (&http.Client{Timeout: 35 * time.Second}).Do(req)
-	if err != nil {
-		return ExtractedRecipe{}, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return ExtractedRecipe{}, fmt.Errorf("gemini multimodal status %d: %s", resp.StatusCode, string(b))
-	}
-
-	var apiResp struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return ExtractedRecipe{}, err
-	}
-	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
-		return ExtractedRecipe{}, fmt.Errorf("empty gemini multimodal response")
 	}
 
 	var recipe ExtractedRecipe
-	if err := json.Unmarshal([]byte(apiResp.Candidates[0].Content.Parts[0].Text), &recipe); err != nil {
+	if err := json.Unmarshal([]byte(rawText), &recipe); err != nil {
 		return ExtractedRecipe{}, err
 	}
 	if recipe.Servings <= 0 {

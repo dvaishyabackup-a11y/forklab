@@ -1,17 +1,15 @@
 package advisor
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/forklab/backend/internal/domain"
+	"github.com/forklab/backend/internal/gemini"
 	"github.com/google/uuid"
 )
 
@@ -548,58 +546,15 @@ Return ONLY valid JSON:
   ]
 }`, goal, strings.Join(libNames, ", "), strings.Join(ingLines, "\n"))
 
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{"parts": []map[string]string{{"text": prompt}}},
-		},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-			"temperature":      0.25,
-		},
-	}
-	rawBody, err := json.Marshal(payload)
+	rawText, err := gemini.GenerateJSON(ctx, apiKey, []gemini.Part{{"text": prompt}}, 20*time.Second)
 	if err != nil {
 		return nil, err
-	}
-
-	endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + apiKey
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("gemini status %d: %s", resp.StatusCode, string(b))
-	}
-
-	var apiResp struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return nil, err
-	}
-	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
-		return nil, fmt.Errorf("empty gemini response")
 	}
 
 	var parsed struct {
 		Suggestions []aiRawSuggestion `json:"suggestions"`
 	}
-	if err := json.Unmarshal([]byte(apiResp.Candidates[0].Content.Parts[0].Text), &parsed); err != nil {
+	if err := json.Unmarshal([]byte(rawText), &parsed); err != nil {
 		return nil, err
 	}
 	return parsed.Suggestions, nil

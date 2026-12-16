@@ -26,12 +26,12 @@ import { api } from "@/lib/api";
 import type { Ingredient, IngredientInput, RecipeSummary } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
 
-type Mode = "reel" | "photo" | "voice" | "manual";
+type Mode = "photo" | "voice" | "reel" | "manual";
 
 const MODES: { key: Mode; label: string; icon: keyof typeof Ionicons.glyphMap; color: string }[] = [
-  { key: "reel", label: "Reel Link", icon: "logo-instagram", color: Colors.terracotta },
   { key: "photo", label: "Scan Photo", icon: "camera-outline", color: Colors.herb },
   { key: "voice", label: "Speak", icon: "mic-outline", color: Colors.saffron },
+  { key: "reel", label: "Paste / Link", icon: "document-text-outline", color: Colors.terracotta },
   { key: "manual", label: "Write", icon: "create-outline", color: Colors.ink },
 ];
 
@@ -54,7 +54,7 @@ export default function ImportModalScreen() {
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
   const handledShareRef = useRef(false);
 
-  const [mode, setMode] = useState<Mode>("reel");
+  const [mode, setMode] = useState<Mode>("photo");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
@@ -72,10 +72,10 @@ export default function ImportModalScreen() {
   const [photoMime, setPhotoMime] = useState<string>("image/jpeg");
   const [photoTitleHint, setPhotoTitleHint] = useState("");
 
-  // Reel state
+  // Reel / Caption state
   const [reelUrl, setReelUrl] = useState("");
   const [reelCaption, setReelCaption] = useState("");
-  const [showCaptionBox, setShowCaptionBox] = useState(false);
+  const [showCaptionBox, setShowCaptionBox] = useState(true);
 
   // Scratch dish state
   const [title, setTitle] = useState("");

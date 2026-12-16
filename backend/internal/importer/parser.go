@@ -1,18 +1,16 @@
 package importer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/forklab/backend/internal/domain"
+	"github.com/forklab/backend/internal/gemini"
 )
 
 // ExtractedIngredient is a raw ingredient line extracted from a Reel caption or transcript.
@@ -65,58 +63,13 @@ Use standard units (g, ml, tbsp, tsp, cup, katori, piece, scoop) or "to taste" i
 Text:
 %s`, text)
 
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{"parts": []map[string]string{{"text": prompt}}},
-		},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-			"temperature":      0.1,
-		},
-	}
-
-	rawBody, err := json.Marshal(payload)
+	rawText, err := gemini.GenerateJSON(ctx, apiKey, []gemini.Part{{"text": prompt}}, 25*time.Second)
 	if err != nil {
 		return ExtractedRecipe{}, err
-	}
-
-	endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + apiKey
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return ExtractedRecipe{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: 25 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ExtractedRecipe{}, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return ExtractedRecipe{}, fmt.Errorf("gemini status %d: %s", resp.StatusCode, string(b))
-	}
-
-	var apiResp struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return ExtractedRecipe{}, err
-	}
-	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
-		return ExtractedRecipe{}, fmt.Errorf("empty gemini response")
 	}
 
 	var recipe ExtractedRecipe
-	if err := json.Unmarshal([]byte(apiResp.Candidates[0].Content.Parts[0].Text), &recipe); err != nil {
+	if err := json.Unmarshal([]byte(rawText), &recipe); err != nil {
 		return ExtractedRecipe{}, err
 	}
 	if recipe.Servings <= 0 {

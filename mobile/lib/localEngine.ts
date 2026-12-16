@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { callGeminiJSON } from "./gemini";
 import { SEED_INGREDIENTS } from "./localData";
 import type {
   Branch,
@@ -606,20 +607,7 @@ Return ONLY valid JSON:
 }`;
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
-        }),
-      }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const rawText = await callGeminiJSON(apiKey, [{ text: prompt }]);
     if (!rawText) return null;
     const parsed = JSON.parse(rawText) as {
       suggestions?: Array<{
@@ -1335,31 +1323,17 @@ Return ONLY valid JSON:
 {"title":"Dish Name","servings":2,"ingredients":[{"display_name":"Low-Fat Paneer","quantity":200,"unit":"g"}],"steps":[{"order":1,"instruction":"Step text"}]}
 Caption:
 ${effectiveCaption}`;
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-            }),
-          }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (raw) {
-            const aiParsed = JSON.parse(raw);
-            if (aiParsed?.title && Array.isArray(aiParsed?.ingredients) && aiParsed.ingredients.length > 0) {
-              parsed = {
-                title: aiParsed.title,
-                servings: Number(aiParsed.servings) || 2,
-                ingredients: aiParsed.ingredients,
-                steps: Array.isArray(aiParsed.steps) && aiParsed.steps.length > 0 ? aiParsed.steps : parsed.steps,
-                description: sourceUrl ? `Imported from ${sourceUrl}` : "",
-              };
-            }
+        const raw = await callGeminiJSON(geminiApiKey, [{ text: prompt }]);
+        if (raw) {
+          const aiParsed = JSON.parse(raw);
+          if (aiParsed?.title && Array.isArray(aiParsed?.ingredients) && aiParsed.ingredients.length > 0) {
+            parsed = {
+              title: aiParsed.title,
+              servings: Number(aiParsed.servings) || 2,
+              ingredients: aiParsed.ingredients,
+              steps: Array.isArray(aiParsed.steps) && aiParsed.steps.length > 0 ? aiParsed.steps : parsed.steps,
+              description: sourceUrl ? `Imported from ${sourceUrl}` : "",
+            };
           }
         }
       } catch {}
@@ -1420,37 +1394,15 @@ Return ONLY valid JSON:
   "steps": [{"order": 1, "instruction": "Cooking step"}]
 }`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+    const rawText = await callGeminiJSON(geminiApiKey, [
+      { text: prompt },
       {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inlineData: {
-                    mimeType: mimeType || "image/jpeg",
-                    data: base64Data,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-        }),
-      }
-    );
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`Gemini Vision error (${res.status}): ${errText.slice(0, 140) || "check your API key"}`);
-    }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        inlineData: {
+          mimeType: mimeType || "image/jpeg",
+          data: base64Data,
+        },
+      },
+    ]);
     if (!rawText) {
       throw new Error("Could not read a recipe from this image — try a clearer photo or screenshot.");
     }
@@ -1513,37 +1465,15 @@ Return ONLY valid JSON:
   "steps": [{"order": 1, "instruction": "Saute onions in ghee until golden"}]
 }`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+    const rawText = await callGeminiJSON(geminiApiKey, [
+      { text: prompt },
       {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inlineData: {
-                    mimeType: mimeType || "audio/mp4",
-                    data: base64Data,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-        }),
-      }
-    );
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`Gemini Audio error (${res.status}): ${errText.slice(0, 140) || "check your API key"}`);
-    }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        inlineData: {
+          mimeType: mimeType || "audio/mp4",
+          data: base64Data,
+        },
+      },
+    ]);
     if (!rawText) {
       throw new Error("Could not hear a recipe in that recording — try speaking a bit closer to the mic.");
     }
