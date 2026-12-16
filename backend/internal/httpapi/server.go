@@ -744,16 +744,7 @@ func (s *Server) handleSuggestTweaks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce per-user daily AI rate limit; gracefully fall back to offline culinary engine if exhausted.
-	effectiveGeminiKey := s.opts.GeminiAPIKey
-	if effectiveGeminiKey != "" {
-		_, allowed, qErr := s.repo.CheckAndConsumeAIQuota(r.Context(), currentUserID(r), s.opts.AIDailyLimit)
-		if qErr != nil || !allowed {
-			effectiveGeminiKey = ""
-		}
-	}
-
-	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, effectiveGeminiKey)
+	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, s.opts.GeminiAPIKey)
 	writeJSON(w, http.StatusOK, proposal)
 }
 
@@ -936,12 +927,12 @@ func (s *Server) handleImportMedia(mediaKind string) http.HandlerFunc {
 		}
 
 		uid := currentUserID(r)
-		quota, allowed, err := s.repo.CheckAndConsumeAIQuota(r.Context(), uid, s.opts.AIDailyLimit)
+		quota, err := s.repo.GetAIQuotaStatus(r.Context(), uid, s.opts.AIDailyLimit)
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "failed to check AI quota", err)
 			return
 		}
-		if !allowed {
+		if quota.Remaining <= 0 {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{
 				"error":    fmt.Sprintf("Daily AI limit reached (%d/%d). Resets tomorrow!", quota.Used, quota.Limit),
 				"ai_quota": quota,
@@ -989,6 +980,10 @@ func (s *Server) handleImportMedia(mediaKind string) http.HandlerFunc {
 				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": msg})
 			}
 			return
+		}
+
+		if updatedQuota, _, qErr := s.repo.CheckAndConsumeAIQuota(r.Context(), uid, s.opts.AIDailyLimit); qErr == nil {
+			quota = updatedQuota
 		}
 
 		ingInputs := make([]store.IngredientInput, 0, len(extracted.Ingredients))
