@@ -24,9 +24,9 @@ type Config struct {
 // Load reads environment variables with local development defaults.
 func Load() Config {
 	env := getEnv("ENV", "development")
-	isCloudRun := os.Getenv("K_SERVICE") != ""
+	isServerless := os.Getenv("K_SERVICE") != "" || os.Getenv("VERCEL") != ""
 	defaultRedisAddr := "localhost:6379"
-	if isCloudRun {
+	if isServerless {
 		defaultRedisAddr = ""
 	}
 	return Config{
@@ -40,7 +40,7 @@ func Load() Config {
 		AuthRequired:     getBoolEnv("AUTH_REQUIRED", env == "production"),
 		AIDailyLimit:     getIntEnv("AI_DAILY_LIMIT", 15),
 		AutoMigrate:      getBoolEnv("AUTO_MIGRATE", true),
-		InlineImportMode: getBoolEnv("INLINE_IMPORT_MODE", isCloudRun),
+		InlineImportMode: getBoolEnv("INLINE_IMPORT_MODE", isServerless),
 	}
 }
 
