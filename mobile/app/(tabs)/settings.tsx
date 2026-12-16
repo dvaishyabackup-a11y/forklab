@@ -8,12 +8,23 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { api, getApiBaseUrl, setApiBaseUrl } from "@/lib/api";
+import {
+  api,
+  getApiBaseUrl,
+  getGeminiApiKey,
+  getStorageMode,
+  setApiBaseUrl,
+  setGeminiApiKey,
+  setStorageMode,
+  type StorageMode,
+} from "@/lib/api";
 import { Colors, Fonts } from "@/constants/theme";
 
 export default function SettingsScreen() {
+  const [mode, setMode] = useState<StorageMode>("local");
   const [apiUrl, setApiUrl] = useState("");
-  const [healthStatus, setHealthStatus] = useState<string>("");
+  const [geminiKey, setGeminiKey] = useState("");
+  const [healthStatus, setHealthStatus] = useState("");
 
   // Macro targets
   const [kcal, setKcal] = useState("2100");
@@ -22,7 +33,9 @@ export default function SettingsScreen() {
   const [fat, setFat] = useState("65");
 
   useEffect(() => {
+    getStorageMode().then(setMode);
     getApiBaseUrl().then(setApiUrl);
+    getGeminiApiKey().then(setGeminiKey);
     api
       .getDailySummary()
       .then((res) => {
@@ -33,6 +46,26 @@ export default function SettingsScreen() {
       })
       .catch(() => {});
   }, []);
+
+  async function switchMode(next: StorageMode) {
+    await setStorageMode(next);
+    setMode(next);
+    setHealthStatus(
+      next === "local"
+        ? "On-Device mode active — 100% offline, zero hosting needed!"
+        : "Cloud Server mode active — test your Go backend URL below."
+    );
+  }
+
+  async function handleSaveGemini() {
+    await setGeminiApiKey(geminiKey);
+    Alert.alert(
+      "Saved",
+      geminiKey.trim()
+        ? "Gemini API key saved privately on your phone. Healthier Swaps will now use Gemini Flash!"
+        : "Gemini key cleared — using the built-in offline culinary swap engine."
+    );
+  }
 
   async function handleSaveUrl() {
     const saved = await setApiBaseUrl(apiUrl);
@@ -64,23 +97,49 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      {/* Storage Mode Switcher */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Go Backend Connection</Text>
+        <Text style={styles.cardTitle}>App Mode</Text>
         <Text style={styles.helper}>
-          Use your laptop&apos;s local Wi-Fi IP (e.g. http://192.168.1.5:8080) when testing on
-          Expo Go, or your GCP Cloud Run / GCE URL in production.
+          On-Device stores all recipes, Git diffs, and macros right on your phone with zero hosting.
+          Switch to Cloud Server anytime if you deploy the Go backend.
         </Text>
-        <TextInput
-          style={[styles.input, { fontFamily: Fonts.mono }]}
-          value={apiUrl}
-          onChangeText={setApiUrl}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="http://192.168.1.5:8080"
-        />
-        <Pressable style={styles.primaryBtn} onPress={handleSaveUrl}>
-          <Text style={styles.primaryBtnText}>Save &amp; Test /healthz</Text>
-        </Pressable>
+
+        <View style={styles.segmentRow}>
+          <Pressable
+            style={[styles.segmentBtn, mode === "local" && styles.segmentActive]}
+            onPress={() => switchMode("local")}
+          >
+            <Text style={[styles.segmentText, mode === "local" && styles.segmentTextActive]}>
+              On-Device (Free)
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.segmentBtn, mode === "remote" && styles.segmentActive]}
+            onPress={() => switchMode("remote")}
+          >
+            <Text style={[styles.segmentText, mode === "remote" && styles.segmentTextActive]}>
+              Cloud Go Server
+            </Text>
+          </Pressable>
+        </View>
+
+        {mode === "remote" ? (
+          <View style={{ gap: 8, marginTop: 4 }}>
+            <TextInput
+              style={[styles.input, { fontFamily: Fonts.mono }]}
+              value={apiUrl}
+              onChangeText={setApiUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="https://forklab-api.onrender.com"
+            />
+            <Pressable style={styles.primaryBtn} onPress={handleSaveUrl}>
+              <Text style={styles.primaryBtnText}>Save &amp; Test /healthz</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {healthStatus ? (
           <View style={styles.statusBox}>
             <Text style={styles.statusText}>{healthStatus}</Text>
@@ -88,6 +147,30 @@ export default function SettingsScreen() {
         ) : null}
       </View>
 
+      {/* Optional Gemini AI Key */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>AI Chef Swaps (Optional)</Text>
+        <Text style={styles.helper}>
+          Without a key, ForkLab uses the built-in offline culinary engine. Paste a free Gemini API
+          key from aistudio.google.com to unlock custom AI swaps on any dish — stored only on your
+          phone.
+        </Text>
+        <TextInput
+          style={[styles.input, { fontFamily: Fonts.mono }]}
+          value={geminiKey}
+          onChangeText={setGeminiKey}
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+          placeholder="AIza... (optional)"
+          placeholderTextColor={Colors.inkMuted}
+        />
+        <Pressable style={styles.secondaryBtn} onPress={handleSaveGemini}>
+          <Text style={styles.secondaryBtnText}>Save Gemini Key</Text>
+        </Pressable>
+      </View>
+
+      {/* Daily Macro Targets */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Daily Fitness Targets</Text>
         <View style={styles.grid}>
@@ -118,7 +201,7 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.parchment },
-  content: { padding: 16, gap: 14 },
+  content: { padding: 16, gap: 14, paddingBottom: 36 },
   card: {
     backgroundColor: Colors.surface,
     borderRadius: 16,
@@ -129,6 +212,16 @@ const styles = StyleSheet.create({
   },
   cardTitle: { fontFamily: Fonts.serif, fontSize: 19, fontWeight: "700", color: Colors.ink },
   helper: { fontSize: 13, color: Colors.inkSecondary, lineHeight: 19 },
+  segmentRow: {
+    flexDirection: "row",
+    backgroundColor: Colors.subtle,
+    borderRadius: 10,
+    padding: 4,
+  },
+  segmentBtn: { flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: "center" },
+  segmentActive: { backgroundColor: Colors.surface },
+  segmentText: { fontSize: 13, fontWeight: "700", color: Colors.inkSecondary },
+  segmentTextActive: { color: Colors.herb },
   label: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary, marginBottom: 4 },
   input: {
     backgroundColor: Colors.parchment,
@@ -154,7 +247,16 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: "center",
   },
+  secondaryBtn: {
+    backgroundColor: Colors.subtle,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    paddingVertical: 11,
+    borderRadius: 10,
+    alignItems: "center",
+  },
+  secondaryBtnText: { color: Colors.ink, fontWeight: "700", fontSize: 14 },
   primaryBtnText: { color: Colors.white, fontWeight: "700", fontSize: 14 },
-  statusBox: { backgroundColor: Colors.subtle, padding: 10, borderRadius: 10 },
-  statusText: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.ink },
+  statusBox: { backgroundColor: Colors.herbSoft, padding: 10, borderRadius: 10 },
+  statusText: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.herb, fontWeight: "600" },
 });
