@@ -15,13 +15,11 @@ import (
 
 const defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 
-// PreferredModels lists active, free-tier-friendly multimodal Flash models in priority order.
+// PreferredModels lists active, lowest-latency free-tier multimodal Flash models in priority order.
 var PreferredModels = []string{
-	"gemini-3.5-flash-lite",
-	"gemini-3.6-flash",
-	"gemini-3.8-flash",
-	"gemini-4-hydrogen",
+	"gemini-2.5-flash-lite",
 	"gemini-2.5-flash",
+	"gemini-3-flash-preview",
 }
 
 var (
@@ -45,18 +43,6 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 	}
 
 	client := &http.Client{Timeout: timeout}
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{"parts": parts},
-		},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-		},
-	}
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
 
 	// Build candidate list starting with cached working model (if any).
 	candidates := buildCandidates()
@@ -70,7 +56,7 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 		}
 		tried[model] = true
 
-		text, retryNext, transient, callErr := callModel(ctx, client, apiKey, model, rawBody)
+		text, retryNext, transient, callErr := callModel(ctx, client, apiKey, model, parts)
 		if callErr == nil {
 			setCachedModel(model)
 			return cleanJSON(text), nil
@@ -91,7 +77,7 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 	// If models were unavailable/retired, dynamically discover the newest active Flash model.
 	discovered, discErr := discoverBestFlashModel(ctx, client, apiKey, tried)
 	if discErr == nil && discovered != "" {
-		text, _, transient, callErr := callModel(ctx, client, apiKey, discovered, rawBody)
+		text, _, transient, callErr := callModel(ctx, client, apiKey, discovered, parts)
 		if callErr == nil {
 			setCachedModel(discovered)
 			return cleanJSON(text), nil
@@ -109,7 +95,7 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 		case <-ctx.Done():
 			return "", fmt.Errorf("Our AI chef is taking too long — please try again.")
 		}
-		if text, _, _, callErr := callModel(ctx, client, apiKey, PreferredModels[0], rawBody); callErr == nil {
+		if text, _, _, callErr := callModel(ctx, client, apiKey, PreferredModels[0], parts); callErr == nil {
 			setCachedModel(PreferredModels[0])
 			return cleanJSON(text), nil
 		}
@@ -145,7 +131,27 @@ func setCachedModel(model string) {
 	modelCacheMu.Unlock()
 }
 
-func callModel(ctx context.Context, client *http.Client, apiKey, model string, rawBody []byte) (string, bool, bool, error) {
+func buildPayload(model string, parts []Part) ([]byte, error) {
+	genCfg := map[string]any{
+		"responseMimeType": "application/json",
+	}
+	if strings.HasPrefix(model, "gemini-2.5-") {
+		genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+	}
+	payload := map[string]any{
+		"contents": []map[string]any{
+			{"parts": parts},
+		},
+		"generationConfig": genCfg,
+	}
+	return json.Marshal(payload)
+}
+
+func callModel(ctx context.Context, client *http.Client, apiKey, model string, parts []Part) (string, bool, bool, error) {
+	rawBody, err := buildPayload(model, parts)
+	if err != nil {
+		return "", false, false, err
+	}
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, model, apiKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
