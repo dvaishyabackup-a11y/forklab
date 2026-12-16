@@ -30,8 +30,8 @@ export default function TabLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "ForkLab",
-          tabBarLabel: "Kitchen",
+          title: "Recipes",
+          tabBarLabel: "Recipes",
           tabBarIcon: ({ color, size }) => (
             <Ionicons
               name="restaurant-outline"
@@ -44,7 +44,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="today"
         options={{
-          title: "Today's Macros",
+          title: "Today",
           tabBarLabel: "Today",
           tabBarIcon: ({ color, size }) => (
             <Ionicons
@@ -58,7 +58,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: "Server & Goals",
+          title: "Settings",
           tabBarLabel: "Settings",
           tabBarIcon: ({ color, size }) => (
             <Ionicons

@@ -8,6 +8,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
 import type {
   Branch,
@@ -17,7 +18,7 @@ import type {
   SwapOption,
   TweakProposal,
 } from "@/lib/types";
-import { Colors, Fonts } from "@/constants/theme";
+import { CardShadow, Colors, Fonts } from "@/constants/theme";
 
 type Goal = "balanced" | "higher_protein" | "lower_calorie";
 
@@ -50,7 +51,6 @@ export function HealthierTweaksPanel({
   const [proposal, setProposal] = useState<TweakProposal | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  // Map of source_sort_order -> selected SwapOption.id (or "" for Keep Original)
   const [selectedMap, setSelectedMap] = useState<Record<number, string>>({});
   const [branchName, setBranchName] = useState("healthier");
 
@@ -62,7 +62,6 @@ export function HealthierTweaksPanel({
       .then((res) => {
         if (!active) return;
         setProposal(res);
-        // Default to pre-selecting the first suggested alternative for each tweakable ingredient
         const defaults: Record<number, string> = {};
         for (const sug of res.suggestions || []) {
           if (sug.options.length > 0) {
@@ -71,7 +70,6 @@ export function HealthierTweaksPanel({
         }
         setSelectedMap(defaults);
 
-        // Pick a unique suggested branch name if one already exists
         const existingNames = new Set(existingBranches.map((b) => b.name.toLowerCase()));
         let candidate = res.suggested_branch_name || "healthier";
         let suffix = 2;
@@ -110,9 +108,8 @@ export function HealthierTweaksPanel({
         kcal: acc.kcal + item.option.delta_kcal_per_serving,
         protein: acc.protein + item.option.delta_protein_per_serving,
         fat: acc.fat + item.option.delta_fat_per_serving,
-        cost: acc.cost + item.option.delta_cost_per_serving_inr,
       }),
-      { kcal: 0, protein: 0, fat: 0, cost: 0 }
+      { kcal: 0, protein: 0, fat: 0 }
     );
   }, [selectedOptions]);
 
@@ -153,23 +150,23 @@ export function HealthierTweaksPanel({
       if (sel.option.technique_tip) {
         nextSteps.push({
           order: nextSteps.length + 1,
-          instruction: `[Swap Tip · ${sel.option.label}] ${sel.option.technique_tip}`,
+          instruction: `${sel.option.label}: ${sel.option.technique_tip}`,
         });
       }
     }
 
-    const summaryParts = selectedOptions.map((s) => `${s.option.label}`);
+    const summaryParts = selectedOptions.map((s) => s.option.label);
     const commitMessage =
       summaryParts.length > 0
-        ? `Healthier swaps: ${summaryParts.join(" + ")}`
-        : "Healthier recipe variation";
+        ? `Swaps: ${summaryParts.join(" + ")}`
+        : "Healthier variation";
 
     return { ingredients: nextIngredients, steps: nextSteps, commitMessage };
   }
 
   async function handleForkAndSave() {
     if (selectedOptions.length === 0) {
-      Alert.alert("Select at least one swap", "Pick one or more alternatives below first.");
+      Alert.alert("Pick a swap", "Select at least one swap below.");
       return;
     }
     const cleanBranch = branchName.trim().toLowerCase() || "healthier";
@@ -191,27 +188,24 @@ export function HealthierTweaksPanel({
 
       await onSavedNewVersion(targetBranch.id, created.id);
     } catch (err) {
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to save healthier branch");
+      Alert.alert("Error", err instanceof Error ? err.message : "Failed to save variation");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <View style={{ gap: 12 }}>
+    <View style={{ gap: 14 }}>
       {/* Goal Selector */}
       <View style={styles.card}>
         <View style={styles.headerRow}>
           <Text style={styles.cardTitle}>Healthier Swaps</Text>
           {proposal ? (
             <Text style={styles.sourceTag}>
-              {proposal.source === "gemini" ? "Gemini Chef" : "Culinary Engine"}
+              {proposal.source === "gemini" ? "Gemini AI" : "Smart Chef"}
             </Text>
           ) : null}
         </View>
-        <Text style={styles.helper}>
-          Pick which alternatives you want to apply — macros &amp; ₹ cost update live.
-        </Text>
 
         <View style={styles.goalRow}>
           {GOALS.map((g) => (
@@ -234,21 +228,18 @@ export function HealthierTweaksPanel({
         </View>
       ) : !proposal || proposal.suggestions.length === 0 ? (
         <View style={styles.card}>
-          <Text style={styles.helper}>
-            This version is already super lean! No obvious heavy swaps detected in{" "}
-            {version.version_label}.
-          </Text>
+          <Text style={styles.emptyText}>Already lean — no swaps needed.</Text>
         </View>
       ) : (
         <>
-          {/* Live Combined Selection Impact */}
+          {/* Live Combined Impact (Macros Only) */}
           <View style={styles.impactBanner}>
             <Text style={styles.impactTitle}>
-              Selected Impact ({selectedOptions.length} of {proposal.suggestions.length} swaps)
+              After {selectedOptions.length} swap{selectedOptions.length === 1 ? "" : "s"}
             </Text>
             <View style={styles.impactRow}>
               <View>
-                <Text style={styles.metricLabel}>KCAL / SRV</Text>
+                <Text style={styles.metricLabel}>CALORIES</Text>
                 <Text style={styles.impactVal}>
                   {Math.round(version.per_serving_macros.kcal + combinedDelta.kcal)}{" "}
                   <Text
@@ -273,15 +264,15 @@ export function HealthierTweaksPanel({
                 </Text>
               </View>
               <View>
-                <Text style={styles.metricLabel}>COST</Text>
+                <Text style={styles.metricLabel}>FAT</Text>
                 <Text style={styles.impactVal}>
-                  ₹{Math.max(0, Math.round(version.cost_per_serving_inr + combinedDelta.cost))}
+                  {Math.max(0, version.per_serving_macros.fat_g + combinedDelta.fat).toFixed(1)}g
                 </Text>
               </View>
             </View>
           </View>
 
-          {/* Per-Ingredient Selectable Cards */}
+          {/* Selectable Swaps */}
           {proposal.suggestions.map((sug) => {
             const chosenId = selectedMap[sug.source_sort_order] || "";
             return (
@@ -289,22 +280,24 @@ export function HealthierTweaksPanel({
                 <Text style={styles.origTitle}>
                   {sug.original_display_name}{" "}
                   <Text style={styles.origMeta}>
-                    ({sug.original_quantity} {sug.original_unit})
+                    {sug.original_quantity} {sug.original_unit}
                   </Text>
                 </Text>
 
-                {/* Keep Original Option */}
                 <Pressable
                   style={[styles.optionBox, chosenId === "" && styles.optionSelectedNeutral]}
                   onPress={() =>
                     setSelectedMap((prev) => ({ ...prev, [sug.source_sort_order]: "" }))
                   }
                 >
-                  <Text style={styles.radio}>{chosenId === "" ? "●" : "○"}</Text>
+                  <Ionicons
+                    name={chosenId === "" ? "radio-button-on" : "radio-button-off"}
+                    size={18}
+                    color={chosenId === "" ? Colors.ink : Colors.inkMuted}
+                  />
                   <Text style={styles.optionLabel}>Keep Original</Text>
                 </Pressable>
 
-                {/* Healthier Alternatives */}
                 {sug.options.map((opt) => {
                   const selected = chosenId === opt.id;
                   return (
@@ -318,15 +311,18 @@ export function HealthierTweaksPanel({
                         }))
                       }
                     >
-                      <Text style={[styles.radio, selected && { color: Colors.herb }]}>
-                        {selected ? "●" : "○"}
-                      </Text>
+                      <Ionicons
+                        name={selected ? "checkmark-circle" : "radio-button-off"}
+                        size={19}
+                        color={selected ? Colors.herb : Colors.inkMuted}
+                        style={{ marginTop: 1 }}
+                      />
                       <View style={{ flex: 1, gap: 4 }}>
                         <Text style={styles.optionLabel}>{opt.label}</Text>
                         <Text style={styles.repText}>
                           {opt.replacements
                             .map((r) => `${r.quantity}${r.unit} ${r.display_name}`)
-                            .join("  +  ")}
+                            .join(" + ")}
                         </Text>
                         <Text style={styles.deltaLine}>
                           {opt.delta_kcal_per_serving > 0 ? "+" : ""}
@@ -334,11 +330,11 @@ export function HealthierTweaksPanel({
                           {opt.delta_protein_per_serving >= 0 ? "+" : ""}
                           {opt.delta_protein_per_serving.toFixed(1)}g P ·{" "}
                           {opt.delta_fat_per_serving > 0 ? "+" : ""}
-                          {opt.delta_fat_per_serving.toFixed(1)}g F ·{" "}
-                          {opt.delta_cost_per_serving_inr >= 0 ? "+" : "-"}₹
-                          {Math.abs(Math.round(opt.delta_cost_per_serving_inr))}
+                          {opt.delta_fat_per_serving.toFixed(1)}g F
                         </Text>
-                        <Text style={styles.tipText}>Chef tip: {opt.technique_tip}</Text>
+                        {opt.technique_tip ? (
+                          <Text style={styles.tipText}>{opt.technique_tip}</Text>
+                        ) : null}
                       </View>
                     </Pressable>
                   );
@@ -347,24 +343,25 @@ export function HealthierTweaksPanel({
             );
           })}
 
-          {/* Save Selected Swaps as New Branch */}
+          {/* Save Selected Swaps */}
           <View style={styles.card}>
-            <Text style={styles.metricLabel}>SAVE AS BRANCH NAME</Text>
+            <Text style={styles.metricLabel}>VARIATION NAME</Text>
             <TextInput
               style={styles.input}
               value={branchName}
               onChangeText={setBranchName}
               autoCapitalize="none"
-              placeholder="healthier / high-protein"
+              placeholder="healthier"
+              placeholderTextColor={Colors.inkMuted}
             />
-            <View style={{ flexDirection: "row", gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 10 }}>
               <Pressable
                 style={[styles.herbBtn, { flex: 1 }, saving && { opacity: 0.6 }]}
                 onPress={handleForkAndSave}
                 disabled={saving}
               >
                 <Text style={styles.btnText}>
-                  {saving ? "Saving Branch..." : "Fork & Save Selected"}
+                  {saving ? "Saving..." : "Save as New Version"}
                 </Text>
               </Pressable>
               <Pressable
@@ -387,29 +384,29 @@ export function HealthierTweaksPanel({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: Colors.surface,
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    padding: 14,
-    gap: 8,
+    padding: 16,
+    gap: 10,
+    ...CardShadow,
   },
   headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   cardTitle: { fontFamily: Fonts.serif, fontSize: 18, fontWeight: "700", color: Colors.ink },
   sourceTag: {
-    fontFamily: Fonts.mono,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "700",
     color: Colors.herb,
     backgroundColor: Colors.herbSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
   },
-  helper: { fontSize: 13, color: Colors.inkSecondary, lineHeight: 19 },
-  goalRow: { flexDirection: "row", gap: 8, marginTop: 4 },
+  emptyText: { fontSize: 14, color: Colors.inkSecondary },
+  goalRow: { flexDirection: "row", gap: 8 },
   goalChip: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 10,
     backgroundColor: Colors.subtle,
     alignItems: "center",
@@ -420,8 +417,8 @@ const styles = StyleSheet.create({
   center: { padding: 24, alignItems: "center" },
   impactBanner: {
     backgroundColor: Colors.herbSoft,
-    borderRadius: 14,
-    padding: 14,
+    borderRadius: 16,
+    padding: 16,
     gap: 8,
   },
   impactTitle: { fontSize: 12, fontWeight: "700", color: Colors.herb },
@@ -433,8 +430,8 @@ const styles = StyleSheet.create({
   optionBox: {
     flexDirection: "row",
     gap: 10,
-    padding: 11,
-    borderRadius: 12,
+    padding: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
     backgroundColor: Colors.parchment,
@@ -448,37 +445,35 @@ const styles = StyleSheet.create({
     borderColor: Colors.ink,
     backgroundColor: Colors.subtle,
   },
-  radio: { fontSize: 15, color: Colors.inkMuted, marginTop: 1 },
   optionLabel: { fontSize: 14, fontWeight: "700", color: Colors.ink },
   repText: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.inkSecondary },
-  deltaLine: { fontFamily: Fonts.mono, fontSize: 11, fontWeight: "700", color: Colors.herb },
+  deltaLine: { fontFamily: Fonts.mono, fontSize: 12, fontWeight: "700", color: Colors.herb },
   tipText: { fontSize: 12, color: Colors.inkSecondary, lineHeight: 17 },
   input: {
     backgroundColor: Colors.parchment,
     borderWidth: 1,
     borderColor: Colors.borderStrong,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontFamily: Fonts.mono,
-    fontSize: 13,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    fontSize: 14,
     color: Colors.ink,
   },
   herbBtn: {
     backgroundColor: Colors.herb,
-    paddingVertical: 12,
-    borderRadius: 10,
+    paddingVertical: 13,
+    borderRadius: 12,
     alignItems: "center",
   },
-  btnText: { color: Colors.white, fontWeight: "700", fontSize: 13 },
+  btnText: { color: Colors.white, fontWeight: "700", fontSize: 14 },
   secondaryBtn: {
     backgroundColor: Colors.subtle,
     borderWidth: 1,
     borderColor: Colors.borderStrong,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 13,
+    borderRadius: 12,
     alignItems: "center",
   },
-  secondaryBtnText: { color: Colors.ink, fontWeight: "700", fontSize: 13 },
+  secondaryBtnText: { color: Colors.ink, fontWeight: "700", fontSize: 14 },
 });

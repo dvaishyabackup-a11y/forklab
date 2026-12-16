@@ -32,7 +32,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -45,12 +45,32 @@ jobs:
         working-directory: mobile
         run: npx expo prebuild --platform android --non-interactive
 
-      - name: Build standalone Android APK (Release bundle)
+      - name: Build arm64-v8a Android APK (fast & ~30 MB)
         working-directory: mobile/android
-        run: ./gradlew assembleRelease --no-daemon
+        env:
+          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
 
       - name: Rename APK for direct install
         run: cp mobile/android/app/build/outputs/apk/release/app-release.apk forklab.apk
+
+      - name: Sign APK with optional permanent Release Keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+            forklab.apk
+          rm -f release.keystore
 
       - name: Upload ForkLab Android APK artifact
         uses: actions/upload-artifact@v4
@@ -68,5 +88,5 @@ jobs:
           else
             gh release create latest-apk forklab.apk \
               --title "ForkLab Android APK (Latest)" \
-              --notes "Standalone Android APK with Voice dictation, Photo/Screenshot scanning, Reel import, Git-for-Recipes diffs, Selectable Healthier Swaps, and Daily Macro Tracker."
+              --notes "Standalone Android APK (arm64-v8a) with photo-first UI, Instagram Share Sheet import, Voice dictation, Photo scanning, Selectable Healthier Swaps, Version Diffs, and Daily Macro Tracker."
           fi

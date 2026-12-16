@@ -232,9 +232,10 @@ function makeStarterDB(): LocalDB {
         id: dish1Id,
         user_id: "local-chef",
         title: "Dhaba Paneer Masala",
-        description: "Rich restaurant-style paneer gravy — open Healthier tab to swap cream & full-fat paneer!",
+        description: "Rich restaurant-style paneer gravy",
         status: "testing",
         source_url: "",
+        photo_uri: "builtin:paneer",
         tags: ["indian", "paneer"],
         default_branch_id: branchMainId,
         created_at: now,
@@ -244,9 +245,10 @@ function makeStarterDB(): LocalDB {
         id: dish2Id,
         user_id: "local-chef",
         title: "Smoky Chicken Tikka Bowl",
-        description: "High-protein weeknight staple with charred edges and creamy hung curd marinade.",
+        description: "Charred tikka with creamy hung curd",
         status: "perfected",
         source_url: "",
+        photo_uri: "builtin:tikka",
         tags: ["high-protein", "bowl"],
         default_branch_id: branch2Id,
         created_at: now,
@@ -330,7 +332,19 @@ async function loadDB(): Promise<LocalDB> {
   try {
     const raw = await AsyncStorage.getItem(STATE_KEY);
     if (raw) {
-      dbCache = JSON.parse(raw) as LocalDB;
+      const parsed = JSON.parse(raw) as LocalDB;
+      let changed = false;
+      for (const d of parsed.dishes || []) {
+        if (d.id === "dish-dhaba-paneer" && !d.photo_uri) {
+          d.photo_uri = "builtin:paneer";
+          changed = true;
+        } else if (d.id === "dish-tikka-bowl" && !d.photo_uri) {
+          d.photo_uri = "builtin:tikka";
+          changed = true;
+        }
+      }
+      dbCache = parsed;
+      if (changed) await saveDB(parsed);
       return dbCache;
     }
   } catch {}
@@ -348,6 +362,101 @@ function makeDelta(fromVal: number, toVal: number): MetricDelta {
   const delta = round2(toVal - fromVal);
   const pct = fromVal > 0 ? round2((delta / fromVal) * 100) : 0;
   return { from: round2(fromVal), to: round2(toVal), delta, percent_change: pct };
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+function extractMetaContent(html: string, key: string): string {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = [
+    new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m?.[1]) return decodeHtmlEntities(m[1]).trim();
+  }
+  return "";
+}
+
+function cleanInstagramMetaCaption(raw: string): string {
+  // Typical og:description: '12K likes, 45 comments - chef on Jan 1, 2026: "Ingredients: ..."'
+  const colonQuote = raw.match(/:\s*["“]([\s\S]+?)["”]?\s*$/);
+  if (colonQuote?.[1]) return colonQuote[1].trim();
+  return raw.trim();
+}
+
+async function fetchPublicReelCaption(sourceUrl: string): Promise<{ caption: string; imageUrl: string }> {
+  const candidates: string[] = [];
+  const igMatch = sourceUrl.match(/instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+  if (igMatch?.[1]) {
+    candidates.push(`https://www.instagram.com/reel/${igMatch[1]}/embed/captioned/`);
+    candidates.push(`https://www.instagram.com/p/${igMatch[1]}/embed/captioned/`);
+  }
+  candidates.push(sourceUrl);
+
+  let bestImage = "";
+  for (const url of candidates) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+      });
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+      const html = await res.text();
+
+      const ogImg = extractMetaContent(html, "og:image");
+      if (ogImg && !bestImage) bestImage = ogImg;
+
+      // 1) Try Instagram embed captioned block
+      const capDiv = html.match(/class=["'][^"']*Caption[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+      if (capDiv?.[1]) {
+        const plain = decodeHtmlEntities(
+          capDiv[1]
+            .replace(/<br\s*\/?>/gi, "\n")
+            .replace(/<\/p>/gi, "\n")
+            .replace(/<[^>]+>/g, " ")
+        )
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+        if (plain.length >= 25) {
+          return { caption: plain, imageUrl: bestImage };
+        }
+      }
+
+      // 2) Fallback to og:description / meta description
+      const ogDesc =
+        extractMetaContent(html, "og:description") || extractMetaContent(html, "description");
+      const cleaned = cleanInstagramMetaCaption(ogDesc);
+      if (
+        cleaned.length >= 25 &&
+        !cleaned.toLowerCase().includes("create an account or log in to instagram")
+      ) {
+        return { caption: cleaned, imageUrl: bestImage };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return { caption: "", imageUrl: bestImage };
 }
 
 function parseHeuristicCaption(sourceUrl: string, text: string) {
@@ -815,6 +924,7 @@ export const localEngine = {
     description?: string;
     status?: string;
     source_url?: string;
+    photo_uri?: string;
     tags?: string[];
     servings: number;
     commit_message?: string;
@@ -836,6 +946,7 @@ export const localEngine = {
       description: payload.description || "",
       status: (payload.status as Dish["status"]) || "testing",
       source_url: payload.source_url || "",
+      photo_uri: payload.photo_uri || "",
       tags: payload.tags || [],
       default_branch_id: branchId,
       branches: [branch],
@@ -865,6 +976,16 @@ export const localEngine = {
     db.versions.unshift(ver);
     await saveDB(db);
     return { dish, initial_version: ver };
+  },
+
+  async updateDishPhoto(dishId: string, photoUri: string) {
+    const db = await loadDB();
+    const dish = db.dishes.find((d) => d.id === dishId);
+    if (!dish) throw new Error("Dish not found");
+    dish.photo_uri = photoUri;
+    dish.updated_at = new Date().toISOString();
+    await saveDB(db);
+    return dish;
   },
 
   async getDish(dishId: string) {
@@ -1180,12 +1301,25 @@ export const localEngine = {
     const db = await loadDB();
     const now = new Date().toISOString();
     const jobId = uid("job");
-    if (!caption.trim()) {
+
+    let effectiveCaption = caption.trim();
+    let fetchedPhotoUri = "";
+
+    // When shared directly from Instagram ("Share -> ForkLab"), only the URL arrives.
+    // Attempt to fetch the public Reel embed/metadata caption + thumbnail automatically.
+    if (!effectiveCaption && sourceUrl.trim()) {
+      const fetched = await fetchPublicReelCaption(sourceUrl.trim());
+      if (fetched.caption) effectiveCaption = fetched.caption;
+      if (fetched.imageUrl) fetchedPhotoUri = fetched.imageUrl;
+    }
+
+    if (!effectiveCaption) {
       const failed: ImportJob = {
         id: jobId,
         source_url: sourceUrl,
         status: "failed",
-        error_message: "Paste the Reel caption text so ForkLab can extract ingredients on-device.",
+        error_message:
+          "Instagram hid this Reel's caption. Paste the caption text below, or share a screenshot of the ingredients to ForkLab.",
         created_at: now,
       };
       db.importJobs.unshift(failed);
@@ -1193,14 +1327,14 @@ export const localEngine = {
       return failed;
     }
 
-    let parsed = parseHeuristicCaption(sourceUrl, caption);
+    let parsed = parseHeuristicCaption(sourceUrl, effectiveCaption);
     if (geminiApiKey.trim()) {
       try {
         const prompt = `Extract a structured cooking recipe from this Instagram Reel caption.
 Return ONLY valid JSON:
 {"title":"Dish Name","servings":2,"ingredients":[{"display_name":"Low-Fat Paneer","quantity":200,"unit":"g"}],"steps":[{"order":1,"instruction":"Step text"}]}
 Caption:
-${caption}`;
+${effectiveCaption}`;
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
           {
@@ -1236,6 +1370,7 @@ ${caption}`;
       description: parsed.description,
       status: "to_try",
       source_url: sourceUrl,
+      photo_uri: fetchedPhotoUri,
       tags: ["reel-import"],
       servings: parsed.servings,
       commit_message: "Imported from Reel",

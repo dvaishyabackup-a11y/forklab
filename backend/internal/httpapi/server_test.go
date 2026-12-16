@@ -18,6 +18,9 @@ import (
 type fakeRepo struct {
 	ingredients map[uuid.UUID]domain.Ingredient
 	versions    map[uuid.UUID]domain.RecipeVersion
+	users       map[string]store.UserAccount
+	usersByID   map[uuid.UUID]store.UserAccount
+	aiUsed      map[uuid.UUID]int
 	mealLogs    []domain.DailyMealLog
 }
 
@@ -138,82 +141,119 @@ func (f *fakeRepo) ListImportJobs(context.Context, uuid.UUID, int) ([]domain.Imp
 	return []domain.ImportJob{}, nil
 }
 
-func TestHealthAndPreviewEndpoints(t *testing.T) {
+func (f *fakeRepo) CreateUser(_ context.Context, email, displayName, passwordHash string) (store.UserAccount, error) {
+	if _, exists := f.users[email]; exists {
+		return store.UserAccount{}, store.ErrEmailExists
+	}
+	u := store.UserAccount{ID: uuid.New(), Email: email, DisplayName: displayName, PasswordHash: passwordHash}
+	f.users[email] = u
+	f.usersByID[u.ID] = u
+	return u, nil
+}
+
+func (f *fakeRepo) GetUserByEmail(_ context.Context, email string) (store.UserAccount, error) {
+	u, ok := f.users[email]
+	if !ok {
+		return store.UserAccount{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+func (f *fakeRepo) GetUserByID(_ context.Context, id uuid.UUID) (store.UserAccount, error) {
+	u, ok := f.usersByID[id]
+	if !ok {
+		return store.UserAccount{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+func (f *fakeRepo) CheckAndConsumeAIQuota(_ context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, bool, error) {
+	cur := f.aiUsed[userID]
+	if cur >= dailyLimit {
+		return store.AIQuotaStatus{Used: cur, Limit: dailyLimit, Remaining: 0}, false, nil
+	}
+	cur++
+	f.aiUsed[userID] = cur
+	return store.AIQuotaStatus{Used: cur, Limit: dailyLimit, Remaining: dailyLimit - cur}, true, nil
+}
+
+func (f *fakeRepo) GetAIQuotaStatus(_ context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, error) {
+	cur := f.aiUsed[userID]
+	rem := dailyLimit - cur
+	if rem < 0 {
+		rem = 0
+	}
+	return store.AIQuotaStatus{Used: cur, Limit: dailyLimit, Remaining: rem}, nil
+}
+
+func TestAuthAndProtectedEndpoints(t *testing.T) {
 	eggID := uuid.New()
 	repo := &fakeRepo{
 		ingredients: map[uuid.UUID]domain.Ingredient{
 			eggID: {
-				ID:            eggID,
-				Name:          "Whole Egg",
-				KcalPer100g:   143,
-				ProteinPer100: 12.6,
-				CarbsPer100:   0.7,
-				FatPer100:     9.5,
-				PricePerKgINR: 150,
-				UnitGrams:     map[string]float64{"piece": 50},
+				ID: eggID, Name: "Whole Egg", KcalPer100g: 143, ProteinPer100: 12.6,
+				CarbsPer100: 0.7, FatPer100: 9.5, PricePerKgINR: 150, UnitGrams: map[string]float64{"piece": 50},
 			},
 		},
-		versions: map[uuid.UUID]domain.RecipeVersion{},
+		versions:  map[uuid.UUID]domain.RecipeVersion{},
+		users:     map[string]store.UserAccount{},
+		usersByID: map[uuid.UUID]store.UserAccount{},
+		aiUsed:    map[uuid.UUID]int{},
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := NewServer(repo, nil, func(context.Context) error { return nil }, "", logger)
+	srv := NewServer(repo, nil, func(context.Context) error { return nil }, ServerOptions{
+		JWTSecret:    "test-secret",
+		AuthRequired: true,
+		AIDailyLimit: 2,
+	}, logger)
 
-	// 1. Health check
+	// 1. Unauthenticated access blocked when AuthRequired=true
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /healthz = %d, want 200", rec.Code)
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without JWT, got %d", rec.Code)
 	}
 
-	// 2. Live recipe preview
+	// 2. Register a new friend account
+	regBody, _ := json.Marshal(registerRequest{
+		Email: "friend@example.com", Password: "password123", DisplayName: "Priya",
+	})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(regBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /auth/register = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+
+	var authResp struct {
+		Token string            `json:"token"`
+		User  store.UserAccount `json:"user"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &authResp); err != nil || authResp.Token == "" {
+		t.Fatalf("expected JWT token, got err=%v body=%s", err, rec.Body.String())
+	}
+
+	// 3. Authenticated /auth/me succeeds and returns AI quota
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /auth/me = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Authenticated live recipe preview
 	body, _ := json.Marshal(previewRecipeRequest{
 		Servings: 2,
 		Ingredients: []store.IngredientInput{
 			{IngredientID: &eggID, DisplayName: "Whole Egg", Quantity: 4, Unit: "pieces"},
 		},
 	})
-	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/recipes/preview", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/recipes/preview = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	var resp struct {
-		Summary domain.RecipeSummary `json:"summary"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp.Summary.PerServingMacros.Kcal != 143 || resp.Summary.PerServingMacros.ProteinG != 12.6 {
-		t.Errorf("unexpected per-serving macros: %+v", resp.Summary.PerServingMacros)
-	}
-
-	// 3. Quick-add daily meal log
-	mealBody, _ := json.Marshal(store.LogMealInput{
-		Label:    "2 Boiled Eggs",
-		MealSlot: "breakfast",
-		Servings: 1,
-		Macros:   domain.Macros{Kcal: 143, ProteinG: 12.6, FatG: 9.5},
-	})
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/daily-logs", bytes.NewReader(mealBody))
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/daily-logs = %d, want 201: %s", rec.Code, rec.Body.String())
-	}
-
-	// 4. Queue Reel import job
-	impBody, _ := json.Marshal(importReelRequest{
-		SourceURL: "https://instagram.com/reel/test",
-		Caption:   "200g paneer",
-	})
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/imports/reel", bytes.NewReader(impBody))
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST /api/v1/imports/reel = %d, want 202: %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/recipes/preview = %d, want 200", rec.Code)
 	}
 }

@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log/slog"
+	"net/http"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -186,24 +190,74 @@ func (w *Worker) processJob(ctx context.Context, msg queuePayload) {
 }
 
 func fetchCaptionWithYtDlp(ctx context.Context, sourceURL string) (string, error) {
-	if _, err := exec.LookPath("yt-dlp"); err != nil {
-		return "", fmt.Errorf("yt-dlp binary not installed")
+	if _, err := exec.LookPath("yt-dlp"); err == nil {
+		cmd := exec.CommandContext(ctx, "yt-dlp", "--skip-download", "--dump-single-json", "--no-warnings", sourceURL)
+		if out, err := cmd.Output(); err == nil {
+			var meta struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(out, &meta); err == nil {
+				combined := strings.TrimSpace(meta.Title + "\n" + meta.Description)
+				if combined != "" {
+					return combined, nil
+				}
+			}
+		}
 	}
-	cmd := exec.CommandContext(ctx, "yt-dlp", "--skip-download", "--dump-single-json", "--no-warnings", sourceURL)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
+	return fetchPublicReelCaptionHTTP(ctx, sourceURL)
+}
+
+var (
+	igShortcodeRe = regexp.MustCompile(`instagram\.com/(?:reel|reels|p)/([A-Za-z0-9_-]+)`)
+	captionDivRe  = regexp.MustCompile(`(?is)class=["'][^"']*Caption[^"']*["'][^>]*>(.*?)</div>`)
+	ogDescRe      = regexp.MustCompile(`(?is)<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']`)
+	htmlTagRe     = regexp.MustCompile(`<[^>]+>`)
+)
+
+func fetchPublicReelCaptionHTTP(ctx context.Context, sourceURL string) (string, error) {
+	candidates := []string{}
+	if m := igShortcodeRe.FindStringSubmatch(sourceURL); len(m) > 1 {
+		candidates = append(candidates,
+			fmt.Sprintf("https://www.instagram.com/reel/%s/embed/captioned/", m[1]),
+			fmt.Sprintf("https://www.instagram.com/p/%s/embed/captioned/", m[1]),
+		)
 	}
-	var meta struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
+	candidates = append(candidates, sourceURL)
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	for _, u := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			continue
+		}
+		page := string(bodyBytes)
+
+		if m := captionDivRe.FindStringSubmatch(page); len(m) > 1 {
+			cleaned := html.UnescapeString(htmlTagRe.ReplaceAllString(strings.ReplaceAll(m[1], "<br", "\n<br"), " "))
+			cleaned = strings.TrimSpace(cleaned)
+			if len(cleaned) >= 25 {
+				return cleaned, nil
+			}
+		}
+		if m := ogDescRe.FindStringSubmatch(page); len(m) > 1 {
+			cleaned := strings.TrimSpace(html.UnescapeString(m[1]))
+			if len(cleaned) >= 25 && !strings.Contains(strings.ToLower(cleaned), "create an account or log in to instagram") {
+				return cleaned, nil
+			}
+		}
 	}
-	if err := json.Unmarshal(out, &meta); err != nil {
-		return "", err
-	}
-	combined := strings.TrimSpace(meta.Title + "\n" + meta.Description)
-	if combined == "" {
-		return "", fmt.Errorf("empty reel description")
-	}
-	return combined, nil
+	return "", fmt.Errorf("no public caption found")
 }

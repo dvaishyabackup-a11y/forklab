@@ -1,54 +1,51 @@
-# ForkLab — Free Zero-Laptop Deployment Guide (Android APK + GCP Cloud Run)
+# ForkLab — ₹0 / Zero-Card Friends Beta Deployment Guide
 
-Follow these 4 steps once (~10 minutes total). After this, **ForkLab** runs 24/7 on your Android phone over 5G/Wi-Fi with your laptop completely off—at **₹0/month** on free tiers.
-
----
-
-## Step 1: Create Free PostgreSQL on Neon (~1 min)
-1. Go to [neon.tech](https://neon.tech) and create a free project (pick **AWS Asia Pacific (Singapore)** or **Mumbai**).
-2. Copy the PostgreSQL connection string (`DATABASE_URL`):
-   ```text
-   postgres://<user>:<password>@<host>.neon.tech/neondb?sslmode=require
-   ```
-   *(You do **not** need to run SQL manually—ForkLab automatically creates all 9 tables and seeds all 36 Indian/global ingredients on first boot!)*
+Run **ForkLab** for yourself and 5–20 friends completely free (no credit card required, no local laptop setup required).
 
 ---
 
-## Step 2: (Optional) Create Free Redis on Upstash (~1 min)
-1. Go to [upstash.com](https://upstash.com) → Create a free Redis database (Mumbai region).
-2. Copy the TLS URL (`REDIS_URL`, starts with `rediss://...`).
-   *(Note: On GCP Cloud Run free tier, ForkLab automatically detects `K_SERVICE` and runs Reel imports safely inline so scale-to-zero never drops a job or burns idle Redis polling quota.)*
+## Architecture (₹0/month)
+- **Database:** [Neon](https://neon.tech) Free Postgres (auto-migrates all tables + 36 Indian/global ingredients on first boot)
+- **Go API + AI Proxy:** [Render](https://render.com) Free Docker Web Service (handles accounts, per-user isolation, and server-side Gemini 2.0 Flash with 15 scans/user/day rate limit)
+- **Android APK:** Built automatically in GitHub Actions (`.github/workflows/build-android-apk.yml`) and published to GitHub Releases (`latest-apk/forklab.apk`, ~30 MB)
 
 ---
 
-## Step 3: Deploy Go Backend to Google Cloud Run (Mumbai, Free Tier) (~3 mins)
-1. Install the Google Cloud CLI (`gcloud`) or open **Google Cloud Shell** directly in your browser at [console.cloud.google.com](https://console.cloud.google.com).
-2. Run this single command inside the `forklab` repo:
-   ```bash
-   gcloud run deploy forklab-api \
-     --source ./backend \
-     --region asia-south1 \
-     --allow-unauthenticated \
-     --set-env-vars "ENV=production,AUTO_MIGRATE=true,DATABASE_URL=<YOUR_NEON_DATABASE_URL>,REDIS_URL=<YOUR_UPSTASH_REDIS_URL>,GEMINI_API_KEY=<OPTIONAL_GEMINI_KEY>"
-   ```
-3. Cloud Run prints your permanent public HTTPS URL, e.g.:
-   ```text
-   https://forklab-api-xxxxxxxxxx-el.a.run.app
-   ```
-4. Verify it's live by opening `https://forklab-api-xxxxxxxxxx-el.a.run.app/healthz` — you should see `{"status":{"postgres":"ok","redis":"ok"}}`!
+## Step 1: Deploy Go API to Render (No Credit Card, ~3 mins)
+1. Sign in to [render.com](https://render.com) with GitHub → **New +** → **Web Service** → select your `forklab` repo.
+2. Settings:
+   - **Root Directory:** `backend`
+   - **Language / Runtime:** `Docker`
+   - **Instance Type:** `Free`
+3. Add these **Environment Variables**:
+   - `ENV` = `production`
+   - `K_SERVICE` = `render` *(tells ForkLab to run Reel imports inline without needing Redis)*
+   - `AUTO_MIGRATE` = `true`
+   - `AUTH_REQUIRED` = `true`
+   - `DATABASE_URL` = *your Neon Postgres connection string*
+   - `JWT_SECRET` = *any long random 32+ character string*
+   - `GEMINI_API_KEY` = *your free key from [aistudio.google.com](https://aistudio.google.com/app/apikey)*
+   - `AI_DAILY_LIMIT` = `15`
+4. Click **Deploy Web Service**. Once live, open `https://<your-service>.onrender.com/healthz` — you should see `{"status":{"postgres":"ok","redis":"disabled"}}`.
 
 ---
 
-## Step 4: Build & Install the Real Android `.apk` on Your Phone (~5 mins)
-1. Open `mobile/eas.json` and replace `https://REPLACE_WITH_YOUR_CLOUD_RUN_URL` with your Cloud Run URL from Step 3.
-2. Create a free Expo account at [expo.dev](https://expo.dev) and run:
-   ```bash
-   cd mobile
-   npx eas-cli login
-   npx eas-cli build -p android --profile preview
-   ```
-3. When the cloud build finishes (~6–8 mins), Expo shows a **QR code & download link**.
-4. Scan the QR code on your Android phone → download **`forklab.apk`** → tap **Install** (allow "Install from unknown sources" for your browser if Android prompts).
-5. Tap the **ForkLab** icon on your Android home screen — you're live!
+## Step 2: Point the Android App at Your Friends Beta Server
+You have two easy options:
+- **Zero rebuild:** Open ForkLab on Android → **Settings** → switch to **Friends Beta Cloud** → paste `https://<your-service>.onrender.com` → **Save & Test Server** → **Create Account**.
+- **Pre-configured APK for friends:** In your GitHub repo → **Settings → Secrets and variables → Actions → Variables** → add `EXPO_PUBLIC_API_URL` = `https://<your-service>.onrender.com` and re-run **Build Android APK**. Every friend who installs `forklab.apk` will default straight to your Friends Beta server with zero setup.
 
-> **Bonus Tip:** Even without rebuilding the `.apk`, you can always change or test your backend URL anytime inside the app's **Settings** tab.
+---
+
+## Optional: Permanent Android Signing Key (Smooth Upgrades)
+If you want future APK updates to install right over the existing app without uninstalling first, generate a keystore once and add 4 GitHub **Repository Secrets**:
+```bash
+keytool -genkeypair -v -storetype PKCS12 -keystore release.keystore \
+  -alias forklab -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 release.keystore
+```
+Add GitHub Actions secrets:
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS` (`forklab`)
+- `ANDROID_KEY_PASSWORD`

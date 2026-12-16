@@ -81,6 +81,7 @@ export interface Dish {
   description: string;
   status: "to_try" | "testing" | "perfected";
   source_url: string;
+  photo_uri?: string;
   tags: string[];
   default_branch_id?: string | null;
   branches?: Branch[];
@@ -242,4 +243,23 @@ export interface TweakProposal {
   suggested_branch_name: string;
   suggestions: IngredientSuggestion[];
 }
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  display_name: string;
+  created_at: string;
+}
+
+export interface AIQuotaStatus {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: UserAccount;
+}
+
 

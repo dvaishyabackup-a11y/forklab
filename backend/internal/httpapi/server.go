@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/forklab/backend/internal/advisor"
+	"github.com/forklab/backend/internal/auth"
 	"github.com/forklab/backend/internal/domain"
+	"github.com/forklab/backend/internal/importer"
 	"github.com/forklab/backend/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -46,6 +49,13 @@ type Repository interface {
 	CreateImportJob(ctx context.Context, userID uuid.UUID, sourceURL, rawCaption string) (domain.ImportJob, error)
 	GetImportJob(ctx context.Context, jobID uuid.UUID) (domain.ImportJob, error)
 	ListImportJobs(ctx context.Context, userID uuid.UUID, limit int) ([]domain.ImportJob, error)
+
+	// Friends Beta Auth & AI Rate Limiting
+	CreateUser(ctx context.Context, email, displayName, passwordHash string) (store.UserAccount, error)
+	GetUserByEmail(ctx context.Context, email string) (store.UserAccount, error)
+	GetUserByID(ctx context.Context, userID uuid.UUID) (store.UserAccount, error)
+	CheckAndConsumeAIQuota(ctx context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, bool, error)
+	GetAIQuotaStatus(ctx context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, error)
 }
 
 // JobEnqueuer enqueues async Reel extraction jobs into Redis.
@@ -53,22 +63,36 @@ type JobEnqueuer interface {
 	Enqueue(ctx context.Context, jobID, userID uuid.UUID, sourceURL, caption string) error
 }
 
-type Server struct {
-	repo         Repository
-	enqueuer     JobEnqueuer
-	redisPing    func(ctx context.Context) error
-	geminiAPIKey string
-	logger       *slog.Logger
-	router       chi.Router
+// ServerOptions configures auth, AI proxy, and rate limiting on the HTTP server.
+type ServerOptions struct {
+	GeminiAPIKey string
+	JWTSecret    string
+	AuthRequired bool
+	AIDailyLimit int
 }
 
-func NewServer(repo Repository, enqueuer JobEnqueuer, redisPing func(ctx context.Context) error, geminiAPIKey string, logger *slog.Logger) *Server {
+type Server struct {
+	repo      Repository
+	enqueuer  JobEnqueuer
+	redisPing func(ctx context.Context) error
+	opts      ServerOptions
+	logger    *slog.Logger
+	router    chi.Router
+}
+
+func NewServer(repo Repository, enqueuer JobEnqueuer, redisPing func(ctx context.Context) error, opts ServerOptions, logger *slog.Logger) *Server {
+	if opts.JWTSecret == "" {
+		opts.JWTSecret = "forklab-dev-jwt-secret"
+	}
+	if opts.AIDailyLimit <= 0 {
+		opts.AIDailyLimit = 15
+	}
 	s := &Server{
-		repo:         repo,
-		enqueuer:     enqueuer,
-		redisPing:    redisPing,
-		geminiAPIKey: geminiAPIKey,
-		logger:       logger,
+		repo:      repo,
+		enqueuer:  enqueuer,
+		redisPing: redisPing,
+		opts:      opts,
+		logger:    logger,
 	}
 	s.router = s.routes()
 	return s
@@ -88,39 +112,51 @@ func (s *Server) routes() chi.Router {
 	r.Get("/healthz", s.handleHealth)
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/ingredients", s.handleSearchIngredients)
-		r.Post("/ingredients", s.handleCreateIngredient)
+		// Public auth routes
+		r.Post("/auth/register", s.handleRegister)
+		r.Post("/auth/login", s.handleLogin)
 
-		// Live dry-run macro & cost preview while editing a recipe
-		r.Post("/recipes/preview", s.handlePreviewRecipe)
+		// Protected routes (JWT required in production; falls back to dev chef in local dev)
+		r.Group(func(r chi.Router) {
+			r.Use(auth.Middleware(s.opts.JWTSecret, s.opts.AuthRequired, store.DefaultDevUserID))
 
-		// Dishes, Branches, Immutable Versions & Git-Style Diff
-		r.Get("/dishes", s.handleListDishes)
-		r.Post("/dishes", s.handleCreateDish)
-		r.Get("/dishes/{dishID}", s.handleGetDish)
-		r.Post("/dishes/{dishID}/branches", s.handleCreateBranch)
-		r.Post("/dishes/{dishID}/versions", s.handleCreateVersion)
-		r.Get("/dishes/{dishID}/diff", s.handleDiffVersions)
+			r.Get("/auth/me", s.handleMe)
 
-		r.Get("/versions/{versionID}", s.handleGetVersion)
-		r.Get("/versions/{versionID}/cook-logs", s.handleListCookLogs)
-		r.Post("/versions/{versionID}/cook-logs", s.handleCreateCookLog)
-		r.Post("/versions/{versionID}/suggest-tweaks", s.handleSuggestTweaks)
+			r.Get("/ingredients", s.handleSearchIngredients)
+			r.Post("/ingredients", s.handleCreateIngredient)
+			r.Post("/recipes/preview", s.handlePreviewRecipe)
 
-		// Whole-day macro tracking & targets
-		r.Get("/user/targets", s.handleGetUserTargets)
-		r.Put("/user/targets", s.handleUpdateUserTargets)
-		r.Get("/daily-logs", s.handleGetDailySummary)
-		r.Post("/daily-logs", s.handleLogDailyMeal)
-		r.Delete("/daily-logs/{logID}", s.handleDeleteDailyMeal)
+			r.Get("/dishes", s.handleListDishes)
+			r.Post("/dishes", s.handleCreateDish)
+			r.Get("/dishes/{dishID}", s.handleGetDish)
+			r.Post("/dishes/{dishID}/branches", s.handleCreateBranch)
+			r.Post("/dishes/{dishID}/versions", s.handleCreateVersion)
+			r.Get("/dishes/{dishID}/diff", s.handleDiffVersions)
 
-		// Async Instagram Reel / URL Importer
-		r.Get("/imports", s.handleListImports)
-		r.Post("/imports/reel", s.handleImportReel)
-		r.Get("/imports/{jobID}", s.handleGetImportJob)
+			r.Get("/versions/{versionID}", s.handleGetVersion)
+			r.Get("/versions/{versionID}/cook-logs", s.handleListCookLogs)
+			r.Post("/versions/{versionID}/cook-logs", s.handleCreateCookLog)
+			r.Post("/versions/{versionID}/suggest-tweaks", s.handleSuggestTweaks)
+
+			r.Get("/user/targets", s.handleGetUserTargets)
+			r.Put("/user/targets", s.handleUpdateUserTargets)
+			r.Get("/daily-logs", s.handleGetDailySummary)
+			r.Post("/daily-logs", s.handleLogDailyMeal)
+			r.Delete("/daily-logs/{logID}", s.handleDeleteDailyMeal)
+
+			r.Get("/imports", s.handleListImports)
+			r.Post("/imports/reel", s.handleImportReel)
+			r.Post("/imports/image", s.handleImportMedia("image"))
+			r.Post("/imports/audio", s.handleImportMedia("audio"))
+			r.Get("/imports/{jobID}", s.handleGetImportJob)
+		})
 	})
 
 	return r
+}
+
+func currentUserID(r *http.Request) uuid.UUID {
+	return auth.UserIDFromContext(r.Context(), store.DefaultDevUserID)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +182,101 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"postgres": dbStatus,
 			"redis":    redisStatus,
 		},
+	})
+}
+
+type registerRequest struct {
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	DisplayName string `json:"display_name"`
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req registerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !strings.Contains(email, "@") || len(email) < 5 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid email is required"})
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	user, err := s.repo.CreateUser(r.Context(), email, req.DisplayName, hash)
+	if errors.Is(err, store.ErrEmailExists) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "an account with this email already exists"})
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to create user", err)
+		return
+	}
+
+	token, err := auth.SignToken(user.ID, user.Email, s.opts.JWTSecret, 30*24*time.Hour)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to issue token", err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": token,
+		"user":  user,
+	})
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	user, err := s.repo.GetUserByEmail(r.Context(), req.Email)
+	if errors.Is(err, store.ErrNotFound) || !auth.CheckPassword(user.PasswordHash, req.Password) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid email or password"})
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to login", err)
+		return
+	}
+
+	token, err := auth.SignToken(user.ID, user.Email, s.opts.JWTSecret, 30*24*time.Hour)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to issue token", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": token,
+		"user":  user,
+	})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	uid := currentUserID(r)
+	user, err := s.repo.GetUserByID(r.Context(), uid)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load user", err)
+		return
+	}
+	quota, _ := s.repo.GetAIQuotaStatus(r.Context(), uid, s.opts.AIDailyLimit)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":     user,
+		"ai_quota": quota,
 	})
 }
 
@@ -213,19 +344,20 @@ func (s *Server) handlePreviewRecipe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDishes(w http.ResponseWriter, r *http.Request) {
+	uid := currentUserID(r)
 	status := r.URL.Query().Get("status")
 	fitsRemaining := r.URL.Query().Get("fits_remaining") == "true"
 
 	var remainingKcal float64
 	if fitsRemaining {
 		today := time.Now().Format("2006-01-02")
-		summary, err := s.repo.GetDailySummary(r.Context(), store.DefaultDevUserID, today)
+		summary, err := s.repo.GetDailySummary(r.Context(), uid, today)
 		if err == nil {
 			remainingKcal = summary.Remaining.Kcal
 		}
 	}
 
-	dishes, err := s.repo.ListDishSummaries(r.Context(), store.DefaultDevUserID, status, fitsRemaining, remainingKcal)
+	dishes, err := s.repo.ListDishSummaries(r.Context(), uid, status, fitsRemaining, remainingKcal)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to list dishes", err)
 		return
@@ -247,6 +379,7 @@ func (s *Server) handleCreateDish(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
 		return
 	}
+	req.UserID = currentUserID(r)
 
 	dish, ver, err := s.repo.CreateDishWithInitialVersion(r.Context(), req)
 	if err != nil {
@@ -267,7 +400,7 @@ func (s *Server) handleGetDish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dish, versions, err := s.repo.GetDishDetail(r.Context(), dishID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || dish.UserID != currentUserID(r) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "dish not found"})
 		return
 	}
@@ -290,6 +423,11 @@ func (s *Server) handleCreateBranch(w http.ResponseWriter, r *http.Request) {
 	dishID, err := uuid.Parse(chi.URLParam(r, "dishID"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid dishID"})
+		return
+	}
+	dish, _, err := s.repo.GetDishDetail(r.Context(), dishID)
+	if errors.Is(err, store.ErrNotFound) || dish.UserID != currentUserID(r) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "dish not found"})
 		return
 	}
 
@@ -315,6 +453,11 @@ func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 	dishID, err := uuid.Parse(chi.URLParam(r, "dishID"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid dishID"})
+		return
+	}
+	dish, _, err := s.repo.GetDishDetail(r.Context(), dishID)
+	if errors.Is(err, store.ErrNotFound) || dish.UserID != currentUserID(r) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "dish not found"})
 		return
 	}
 
@@ -451,7 +594,16 @@ func (s *Server) handleSuggestTweaks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, s.geminiAPIKey)
+	// Enforce per-user daily AI rate limit; gracefully fall back to offline culinary engine if exhausted.
+	effectiveGeminiKey := s.opts.GeminiAPIKey
+	if effectiveGeminiKey != "" {
+		_, allowed, qErr := s.repo.CheckAndConsumeAIQuota(r.Context(), currentUserID(r), s.opts.AIDailyLimit)
+		if qErr != nil || !allowed {
+			effectiveGeminiKey = ""
+		}
+	}
+
+	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, effectiveGeminiKey)
 	writeJSON(w, http.StatusOK, proposal)
 }
 
@@ -485,7 +637,7 @@ func (s *Server) handleCreateCookLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.VersionID = versionID
-	req.UserID = store.DefaultDevUserID
+	req.UserID = currentUserID(r)
 
 	created, err := s.repo.CreateCookLog(r.Context(), req)
 	if err != nil {
@@ -496,7 +648,7 @@ func (s *Server) handleCreateCookLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetUserTargets(w http.ResponseWriter, r *http.Request) {
-	targets, err := s.repo.GetUserTargets(r.Context(), store.DefaultDevUserID)
+	targets, err := s.repo.GetUserTargets(r.Context(), currentUserID(r))
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to get user targets", err)
 		return
@@ -514,7 +666,7 @@ func (s *Server) handleUpdateUserTargets(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "daily_kcal_target must be positive"})
 		return
 	}
-	updated, err := s.repo.UpdateUserTargets(r.Context(), store.DefaultDevUserID, req)
+	updated, err := s.repo.UpdateUserTargets(r.Context(), currentUserID(r), req)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to update user targets", err)
 		return
@@ -524,7 +676,7 @@ func (s *Server) handleUpdateUserTargets(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGetDailySummary(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
-	summary, err := s.repo.GetDailySummary(r.Context(), store.DefaultDevUserID, date)
+	summary, err := s.repo.GetDailySummary(r.Context(), currentUserID(r), date)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to load daily summary", err)
 		return
@@ -542,7 +694,7 @@ func (s *Server) handleLogDailyMeal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "either version_id or label is required"})
 		return
 	}
-	req.UserID = store.DefaultDevUserID
+	req.UserID = currentUserID(r)
 
 	entry, err := s.repo.LogDailyMeal(r.Context(), req)
 	if errors.Is(err, store.ErrNotFound) {
@@ -562,7 +714,7 @@ func (s *Server) handleDeleteDailyMeal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid logID"})
 		return
 	}
-	err = s.repo.DeleteDailyMealLog(r.Context(), store.DefaultDevUserID, logID)
+	err = s.repo.DeleteDailyMealLog(r.Context(), currentUserID(r), logID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "meal log not found"})
 		return
@@ -590,7 +742,7 @@ func (s *Server) handleImportReel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := s.repo.CreateImportJob(r.Context(), store.DefaultDevUserID, strings.TrimSpace(req.SourceURL), strings.TrimSpace(req.Caption))
+	job, err := s.repo.CreateImportJob(r.Context(), currentUserID(r), strings.TrimSpace(req.SourceURL), strings.TrimSpace(req.Caption))
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to create import job", err)
 		return
@@ -606,6 +758,114 @@ func (s *Server) handleImportReel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, job)
 }
 
+type importMediaRequest struct {
+	Base64Data string `json:"base64_data"`
+	MimeType   string `json:"mime_type"`
+	TitleHint  string `json:"title_hint"`
+}
+
+func (s *Server) handleImportMedia(mediaKind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(s.opts.GeminiAPIKey) == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "server GEMINI_API_KEY is not configured yet",
+			})
+			return
+		}
+
+		var req importMediaRequest
+		// Cap payload size at 12 MB for mobile photos/audio clips
+		r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or oversized media JSON body"})
+			return
+		}
+		if strings.TrimSpace(req.Base64Data) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "base64_data is required"})
+			return
+		}
+
+		uid := currentUserID(r)
+		quota, allowed, err := s.repo.CheckAndConsumeAIQuota(r.Context(), uid, s.opts.AIDailyLimit)
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, "failed to check AI quota", err)
+			return
+		}
+		if !allowed {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":    fmt.Sprintf("Daily AI limit reached (%d/%d). Resets tomorrow!", quota.Used, quota.Limit),
+				"ai_quota": quota,
+			})
+			return
+		}
+
+		library, err := s.repo.SearchIngredients(r.Context(), "", 100)
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, "failed to load ingredient library", err)
+			return
+		}
+		libNames := make([]string, 0, len(library))
+		for _, ing := range library {
+			libNames = append(libNames, ing.Name)
+		}
+
+		extracted, err := importer.ExtractRecipeFromMedia(
+			r.Context(), mediaKind, req.Base64Data, req.MimeType, req.TitleHint, libNames, s.opts.GeminiAPIKey,
+		)
+		if err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			return
+		}
+
+		ingInputs := make([]store.IngredientInput, 0, len(extracted.Ingredients))
+		for _, ext := range extracted.Ingredients {
+			var matchedID *uuid.UUID
+			displayName := ext.Name
+			if candidates, sErr := s.repo.SearchIngredients(r.Context(), ext.Name, 1); sErr == nil && len(candidates) > 0 {
+				cid := candidates[0].ID
+				matchedID = &cid
+				displayName = candidates[0].Name
+			}
+			ingInputs = append(ingInputs, store.IngredientInput{
+				IngredientID: matchedID,
+				DisplayName:  displayName,
+				RawText:      ext.RawText,
+				Quantity:     ext.Quantity,
+				Unit:         ext.Unit,
+			})
+		}
+
+		tag := "photo-scan"
+		commitMsg := "Scanned from photo / screenshot"
+		if mediaKind == "audio" {
+			tag = "voice-note"
+			commitMsg = "Dictated via voice recording"
+		}
+
+		dish, ver, err := s.repo.CreateDishWithInitialVersion(r.Context(), store.CreateDishInput{
+			UserID:        uid,
+			Title:         extracted.Title,
+			Description:   extracted.Description,
+			Status:        "to_try",
+			Tags:          []string{tag},
+			Servings:      extracted.Servings,
+			CommitMessage: commitMsg,
+			Steps:         extracted.Steps,
+			Ingredients:   ingInputs,
+		})
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, "failed to save extracted dish", err)
+			return
+		}
+
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"dish":            dish,
+			"initial_version": ver,
+			"ai_quota":        quota,
+		})
+	}
+}
+
 func (s *Server) handleGetImportJob(w http.ResponseWriter, r *http.Request) {
 	jobID, err := uuid.Parse(chi.URLParam(r, "jobID"))
 	if err != nil {
@@ -613,7 +873,7 @@ func (s *Server) handleGetImportJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.repo.GetImportJob(r.Context(), jobID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || job.UserID != currentUserID(r) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "import job not found"})
 		return
 	}
@@ -625,7 +885,7 @@ func (s *Server) handleGetImportJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListImports(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.repo.ListImportJobs(r.Context(), store.DefaultDevUserID, 15)
+	jobs, err := s.repo.ListImportJobs(r.Context(), currentUserID(r), 15)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "failed to list import jobs", err)
 		return

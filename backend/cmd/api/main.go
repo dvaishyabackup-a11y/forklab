@@ -71,7 +71,12 @@ func main() {
 		}
 	}
 
-	apiServer := httpapi.NewServer(repo, worker, redisPing, cfg.GeminiAPIKey, logger)
+	apiServer := httpapi.NewServer(repo, worker, redisPing, httpapi.ServerOptions{
+		GeminiAPIKey: cfg.GeminiAPIKey,
+		JWTSecret:    cfg.JWTSecret,
+		AuthRequired: cfg.AuthRequired,
+		AIDailyLimit: cfg.AIDailyLimit,
+	}, logger)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
