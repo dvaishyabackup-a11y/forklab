@@ -1,90 +1,73 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
-import { Stack, usePathname, useRouter } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { Stack, useRouter, useSegments } from "expo-router";
 import { ShareIntentProvider, useShareIntentContext } from "expo-share-intent";
-import { getAuthToken, getStorageMode } from "@/lib/api";
+import { StatusBar } from "expo-status-bar";
+import { getAuthToken } from "@/lib/api";
 import { Colors } from "@/constants/theme";
 
 function AuthAndShareGate() {
-  const { hasShareIntent } = useShareIntentContext();
   const router = useRouter();
-  const pathname = usePathname();
-  const [authState, setAuthState] = useState<"checking" | "unauth" | "authed">("checking");
+  const segments = useSegments();
+  const { hasShareIntent } = useShareIntentContext();
+  const [authState, setAuthState] = useState<"checking" | "in" | "out">("checking");
+
+  const inAuthRoute = segments[0] === "auth";
 
   useEffect(() => {
     let active = true;
-    (async () => {
-      const [mode, token] = await Promise.all([getStorageMode(), getAuthToken()]);
+    getAuthToken().then((token) => {
       if (!active) return;
-
-      const needsAuth = mode === "remote" && !token;
-      if (needsAuth) {
-        setAuthState("unauth");
-        if (pathname !== "/auth") {
-          router.replace("/auth");
-        }
-      } else {
-        setAuthState("authed");
-        if (pathname === "/auth") {
-          router.replace("/(tabs)");
-        } else if (hasShareIntent && pathname !== "/import-modal") {
-          router.push("/import-modal");
-        }
+      const nextState = token ? "in" : "out";
+      setAuthState(nextState);
+      if (!token && !inAuthRoute) {
+        router.replace("/auth");
+      } else if (token && inAuthRoute) {
+        router.replace("/(tabs)");
       }
-    })();
+    });
     return () => {
       active = false;
     };
-  }, [pathname, hasShareIntent, router]);
+  }, [segments, inAuthRoute, router]);
 
-  const hideBehindSplash =
-    authState === "checking" || (authState === "unauth" && pathname !== "/auth");
+  useEffect(() => {
+    if (authState === "in" && hasShareIntent) {
+      router.push("/import-modal");
+    }
+  }, [authState, hasShareIntent, router]);
 
-  if (hideBehindSplash) {
-    return (
-      <View style={styles.splashOverlay}>
-        <ActivityIndicator size="large" color={Colors.terracotta} />
-      </View>
-    );
-  }
+  const blockingSplash =
+    authState === "checking" || (authState === "out" && !inAuthRoute);
 
-  return null;
+  if (!blockingSplash) return null;
+
+  return (
+    <View style={styles.splashOverlay}>
+      <ActivityIndicator size="large" color={Colors.primary} />
+    </View>
+  );
 }
 
 export default function RootLayout() {
   return (
-    <ShareIntentProvider options={{ resetOnBackground: true }}>
+    <ShareIntentProvider>
       <StatusBar style="dark" />
       <AuthAndShareGate />
       <Stack
         screenOptions={{
-          headerStyle: { backgroundColor: Colors.parchment },
-          headerTintColor: Colors.ink,
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: Colors.parchment },
+          headerShown: false,
+          contentStyle: { backgroundColor: Colors.bg },
         }}
       >
+        <Stack.Screen name="auth" options={{ headerShown: false, animation: "fade" }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="auth"
-          options={{
-            headerShown: false,
-            gestureEnabled: false,
-          }}
-        />
-        <Stack.Screen
-          name="dish/[id]"
-          options={{
-            title: "Recipe",
-            headerBackTitle: "Recipes",
-          }}
-        />
+        <Stack.Screen name="dish/[id]" options={{ headerShown: false }} />
         <Stack.Screen
           name="import-modal"
           options={{
             presentation: "modal",
-            title: "Add Recipe",
+            headerShown: false,
           }}
         />
       </Stack>
@@ -100,7 +83,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     zIndex: 99,
-    backgroundColor: Colors.parchment,
+    backgroundColor: Colors.bg,
     alignItems: "center",
     justifyContent: "center",
   },

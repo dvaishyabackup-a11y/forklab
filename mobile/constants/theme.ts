@@ -1,45 +1,62 @@
 import { Platform, type ViewStyle } from "react-native";
 
 export const Colors = {
-  parchment: "#F7F4EF",
+  // Stitch Editorial Forest & Crisp Warm Stone Palette
+  bg: "#F8F9F7",
+  parchment: "#F8F9F7",
   surface: "#FFFFFF",
-  subtle: "#F0EAE0",
-  borderSoft: "#E7DFD3",
-  borderStrong: "#D6C9B6",
+  subtle: "#F1F3F0",
+  borderSoft: "#E8ECE9",
+  borderStrong: "#D6DDD8",
 
-  ink: "#1A1614",
-  inkSecondary: "#5A4F47",
-  inkMuted: "#8F8378",
+  ink: "#161E1A",
+  inkSecondary: "#5A655F",
+  inkMuted: "#86918B",
 
-  terracotta: "#C84B31",
-  terracottaSoft: "#FBECE8",
+  // Primary Botanical Forest Green
+  primary: "#13523B",
+  primaryDark: "#0E3F2D",
+  primarySoft: "#EBF3EE",
 
-  herb: "#1F6E4A",
-  herbSoft: "#E6F4EC",
+  // Legacy aliases mapped cleanly to Stitch tokens
+  terracotta: "#13523B",
+  terracottaSoft: "#EBF3EE",
+  herb: "#13523B",
+  herbSoft: "#EBF3EE",
 
-  saffron: "#B57114",
-  saffronSoft: "#FDF3E2",
+  // Warm Peach / Amber accents (Fits Today chip, Testing badge, Carbs/Fat bars)
+  peachSoft: "#FBF0E4",
+  peachInk: "#B86B25",
+  saffron: "#C98225",
+  saffronSoft: "#FBF2E3",
 
-  crimson: "#C0392B",
-  crimsonSoft: "#FDECEC",
+  // Macro progress bar accents
+  proteinBar: "#1B7A53",
+  carbsBar: "#D98A2B",
+  fatBar: "#C96A4B",
+
+  crimson: "#C63B32",
+  crimsonSoft: "#FCECEB",
 
   white: "#FFFFFF",
 } as const;
 
 export const Fonts = {
-  serif: Platform.select({ ios: "Georgia", android: "serif", default: "Georgia" }),
+  // Clean modern editorial sans-serif matching Google Stitch
+  sans: Platform.select({ ios: "System", android: "sans-serif", default: "system-ui" }),
+  serif: Platform.select({ ios: "System", android: "sans-serif-medium", default: "system-ui" }),
   mono: Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" }),
 } as const;
 
 export const CardShadow: ViewStyle = Platform.select({
   ios: {
-    shadowColor: "#1A1614",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.06,
-    shadowRadius: 10,
+    shadowColor: "#161E1A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.045,
+    shadowRadius: 8,
   },
   android: {
-    elevation: 2,
+    elevation: 1.5,
   },
   default: {},
 }) as ViewStyle;

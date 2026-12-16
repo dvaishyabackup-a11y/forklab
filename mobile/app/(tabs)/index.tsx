@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, getAuthToken } from "@/lib/api";
@@ -24,6 +25,16 @@ const STATUS_FILTERS = [
   { value: "testing", label: "Testing" },
   { value: "perfected", label: "Perfected" },
 ];
+
+function statusMeta(status: DishSummary["status"]) {
+  if (status === "perfected") {
+    return { label: "Perfected", bg: Colors.primary, text: Colors.white };
+  }
+  if (status === "testing") {
+    return { label: "Testing", bg: Colors.peachSoft, text: Colors.peachInk };
+  }
+  return { label: "To Try", bg: "rgba(255,255,255,0.94)", text: Colors.ink };
+}
 
 export default function KitchenLibraryScreen() {
   const router = useRouter();
@@ -86,25 +97,38 @@ export default function KitchenLibraryScreen() {
     );
   }, [dishes, search]);
 
-  const isTrulyEmpty = !loading && dishes.length === 0 && !statusFilter && !fitsRemaining && !search;
+  const isTrulyEmpty =
+    !loading && dishes.length === 0 && !statusFilter && !fitsRemaining && !search;
 
   return (
-    <View style={styles.screen}>
-      {/* Search + Clean Filter Pills (hidden on empty Day-1 kitchen for cleaner onboarding) */}
+    <SafeAreaView style={styles.screen} edges={["top"]}>
+      {/* Stitch Top Brand Bar */}
+      <View style={styles.topBar}>
+        <View style={styles.topTitleRow}>
+          <Image
+            source={require("@/assets/images/icon.png")}
+            style={styles.miniLogo}
+            resizeMode="cover"
+          />
+          <Text style={styles.pageTitle}>Recipes</Text>
+        </View>
+      </View>
+
+      {/* Search + Stitch Filter Chips (hidden on Day-1 empty book) */}
       {!isTrulyEmpty ? (
         <View style={styles.headerArea}>
           <View style={styles.searchBar}>
-            <Ionicons name="search-outline" size={18} color={Colors.inkMuted} />
+            <Ionicons name="search-outline" size={17} color={Colors.inkMuted} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Search recipes..."
+              placeholder="Search recipes or ingredients..."
               placeholderTextColor={Colors.inkMuted}
               value={search}
               onChangeText={setSearch}
             />
             {search ? (
               <Pressable onPress={() => setSearch("")} hitSlop={8}>
-                <Ionicons name="close-circle" size={18} color={Colors.inkMuted} />
+                <Ionicons name="close-circle" size={17} color={Colors.inkMuted} />
               </Pressable>
             ) : null}
           </View>
@@ -115,15 +139,18 @@ export default function KitchenLibraryScreen() {
             contentContainerStyle={styles.filterRow}
           >
             <Pressable
-              style={[styles.filterPill, fitsRemaining && styles.pillHerbActive]}
+              style={[
+                styles.fitsChip,
+                fitsRemaining && styles.fitsChipActive,
+              ]}
               onPress={() => setFitsRemaining((v) => !v)}
             >
               <Ionicons
-                name={fitsRemaining ? "checkmark-circle" : "flame-outline"}
-                size={14}
-                color={fitsRemaining ? Colors.white : Colors.herb}
+                name={fitsRemaining ? "checkmark-circle" : "sparkles-outline"}
+                size={13}
+                color={fitsRemaining ? Colors.white : Colors.peachInk}
               />
-              <Text style={[styles.pillText, fitsRemaining && styles.pillTextActive]}>
+              <Text style={[styles.fitsChipText, fitsRemaining && styles.pillTextActive]}>
                 Fits Today{daily ? ` · ${Math.round(daily.remaining.kcal)} kcal` : ""}
               </Text>
             </Pressable>
@@ -154,7 +181,7 @@ export default function KitchenLibraryScreen() {
 
       {loading && !refreshing ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={Colors.terracotta} />
+          <ActivityIndicator size="large" color={Colors.primary} />
         </View>
       ) : (
         <FlatList
@@ -165,14 +192,14 @@ export default function KitchenLibraryScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => load(true)}
-              tintColor={Colors.terracotta}
+              tintColor={Colors.primary}
             />
           }
           ListEmptyComponent={
             isTrulyEmpty ? (
               <View style={styles.onboardCard}>
                 <View style={styles.onboardIconWrap}>
-                  <Ionicons name="restaurant-outline" size={30} color={Colors.terracotta} />
+                  <Ionicons name="book-outline" size={28} color={Colors.primary} />
                 </View>
                 <Text style={styles.onboardTitle}>Start Your Recipe Book</Text>
                 <Text style={styles.onboardSub}>Add your first dish in seconds</Text>
@@ -182,8 +209,8 @@ export default function KitchenLibraryScreen() {
                     style={styles.onboardRow}
                     onPress={() => router.push("/import-modal?mode=photo")}
                   >
-                    <View style={[styles.rowIcon, { backgroundColor: Colors.herbSoft }]}>
-                      <Ionicons name="camera-outline" size={20} color={Colors.herb} />
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.primarySoft }]}>
+                      <Ionicons name="scan-outline" size={20} color={Colors.primary} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.rowTitle}>Scan Photo or Screenshot</Text>
@@ -196,8 +223,8 @@ export default function KitchenLibraryScreen() {
                     style={styles.onboardRow}
                     onPress={() => router.push("/import-modal?mode=voice")}
                   >
-                    <View style={[styles.rowIcon, { backgroundColor: Colors.saffronSoft }]}>
-                      <Ionicons name="mic-outline" size={20} color={Colors.saffron} />
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.peachSoft }]}>
+                      <Ionicons name="mic-outline" size={20} color={Colors.peachInk} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.rowTitle}>Speak a Recipe</Text>
@@ -210,8 +237,8 @@ export default function KitchenLibraryScreen() {
                     style={styles.onboardRow}
                     onPress={() => router.push("/import-modal?mode=manual")}
                   >
-                    <View style={[styles.rowIcon, { backgroundColor: Colors.terracottaSoft }]}>
-                      <Ionicons name="create-outline" size={20} color={Colors.terracotta} />
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.subtle }]}>
+                      <Ionicons name="create-outline" size={20} color={Colors.ink} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.rowTitle}>Write From Scratch</Text>
@@ -223,7 +250,7 @@ export default function KitchenLibraryScreen() {
               </View>
             ) : (
               <View style={styles.emptyCard}>
-                <Ionicons name="search-outline" size={32} color={Colors.inkMuted} />
+                <Ionicons name="search-outline" size={30} color={Colors.inkMuted} />
                 <Text style={styles.emptyTitle}>
                   {fitsRemaining ? "Nothing fits remaining calories" : "No matching recipes"}
                 </Text>
@@ -233,61 +260,51 @@ export default function KitchenLibraryScreen() {
           }
           renderItem={({ item }) => {
             const photoSource = resolveDishPhoto(item.photo_uri);
+            const badge = statusMeta(item.status);
             return (
               <Pressable
                 style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
                 onPress={() => router.push(`/dish/${item.id}`)}
               >
-                {/* Full-Bleed Dish Cover Photo */}
+                {/* Stitch Full-Bleed Photo + Top-Right Status Pill */}
                 <View style={styles.coverWrap}>
                   {photoSource ? (
                     <Image source={photoSource} style={styles.coverImg} resizeMode="cover" />
                   ) : (
                     <View style={styles.coverFallback}>
-                      <Ionicons name="restaurant-outline" size={34} color={Colors.terracotta} />
+                      <Ionicons name="restaurant-outline" size={32} color={Colors.primary} />
                     </View>
                   )}
 
-                  {item.avg_rating != null ? (
-                    <View style={styles.ratingBadge}>
-                      <Ionicons name="star" size={12} color={Colors.saffron} />
-                      <Text style={styles.ratingText}>{item.avg_rating.toFixed(1)}</Text>
-                    </View>
-                  ) : null}
-
-                  {item.branch_count > 1 ? (
-                    <View style={styles.varBadge}>
-                      <Text style={styles.varBadgeText}>{item.branch_count} versions</Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                {/* Clean Card Footer */}
-                <View style={styles.cardBody}>
-                  <Text style={styles.dishTitle} numberOfLines={2}>
-                    {item.title}
-                  </Text>
-
-                  <View style={styles.statStrip}>
-                    <View style={styles.statPill}>
-                      <Text style={styles.statValue}>
-                        {Math.round(item.per_serving_macros.kcal)}
-                      </Text>
-                      <Text style={styles.statUnit}>kcal</Text>
-                    </View>
-
-                    <View style={[styles.statPill, { backgroundColor: Colors.herbSoft }]}>
-                      <Text style={[styles.statValue, { color: Colors.herb }]}>
-                        {Math.round(item.per_serving_macros.protein_g)}g
-                      </Text>
-                      <Text style={[styles.statUnit, { color: Colors.herb }]}>protein</Text>
-                    </View>
-
-                    <Text style={styles.macroTail}>
-                      {Math.round(item.per_serving_macros.carbs_g)}C ·{" "}
-                      {Math.round(item.per_serving_macros.fat_g)}F
+                  <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                    <Text style={[styles.statusBadgeText, { color: badge.text }]}>
+                      {badge.label}
                     </Text>
                   </View>
+                </View>
+
+                {/* Stitch Compact Clean Card Footer */}
+                <View style={styles.cardBody}>
+                  <View style={styles.titleRow}>
+                    <Text style={styles.dishTitle} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    <View style={styles.versionBadge}>
+                      <Text style={styles.versionText}>
+                        {item.head_version_label || "v1.0"}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.macroLine}>
+                    <Text style={styles.macroKcal}>
+                      {Math.round(item.per_serving_macros.kcal)} kcal
+                    </Text>
+                    {"  "}
+                    {Math.round(item.per_serving_macros.protein_g)}g P ·{" "}
+                    {Math.round(item.per_serving_macros.carbs_g)}g C ·{" "}
+                    {Math.round(item.per_serving_macros.fat_g)}g F
+                  </Text>
                 </View>
               </Pressable>
             );
@@ -295,26 +312,50 @@ export default function KitchenLibraryScreen() {
         />
       )}
 
-      {/* Floating Add Recipe Button */}
+      {/* Stitch Circular Forest-Green Floating + Button */}
       <Pressable
         style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
         onPress={() => router.push("/import-modal")}
+        accessibilityLabel="Add Recipe"
       >
-        <Ionicons name="add" size={22} color={Colors.white} />
-        <Text style={styles.fabText}>Add Recipe</Text>
+        <Ionicons name="add" size={28} color={Colors.white} />
       </Pressable>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: Colors.parchment,
+    backgroundColor: Colors.bg,
+  },
+  topBar: {
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  topTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  miniLogo: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+  },
+  pageTitle: {
+    fontFamily: Fonts.sans,
+    fontSize: 22,
+    fontWeight: "800",
+    color: Colors.ink,
+    letterSpacing: -0.4,
   },
   headerArea: {
-    paddingHorizontal: 16,
-    paddingTop: 2,
+    paddingHorizontal: 18,
     paddingBottom: 10,
     gap: 10,
   },
@@ -322,29 +363,41 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: Colors.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: Colors.borderSoft,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    backgroundColor: Colors.subtle,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
   },
   searchInput: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 14,
     color: Colors.ink,
     padding: 0,
   },
   filterRow: {
-    gap: 8,
+    gap: 7,
     paddingVertical: 2,
   },
-  filterPill: {
+  fitsChip: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: Colors.peachSoft,
+  },
+  fitsChipActive: {
+    backgroundColor: Colors.peachInk,
+  },
+  fitsChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: Colors.peachInk,
+  },
+  filterPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: 999,
     backgroundColor: Colors.surface,
     borderWidth: 1,
@@ -354,12 +407,8 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.ink,
     borderColor: Colors.ink,
   },
-  pillHerbActive: {
-    backgroundColor: Colors.herb,
-    borderColor: Colors.herb,
-  },
   pillText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: "600",
     color: Colors.inkSecondary,
   },
@@ -367,27 +416,27 @@ const styles = StyleSheet.create({
     color: Colors.white,
   },
   listContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingTop: 6,
-    paddingBottom: 98,
-    gap: 18,
+    paddingBottom: 96,
+    gap: 16,
   },
   card: {
     backgroundColor: Colors.surface,
-    borderRadius: 20,
+    borderRadius: 18,
     overflow: "hidden",
     borderWidth: 1,
     borderColor: Colors.borderSoft,
     ...CardShadow,
   },
   cardPressed: {
-    opacity: 0.95,
+    opacity: 0.96,
     transform: [{ scale: 0.99 }],
   },
   coverWrap: {
     width: "100%",
-    height: 182,
-    backgroundColor: Colors.terracottaSoft,
+    height: 172,
+    backgroundColor: Colors.primarySoft,
     position: "relative",
   },
   coverImg: {
@@ -398,103 +447,57 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#F6ECE4",
+    backgroundColor: Colors.primarySoft,
   },
-  ratingBadge: {
+  statusBadge: {
     position: "absolute",
     top: 12,
     right: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  ratingText: {
-    fontFamily: Fonts.mono,
-    fontSize: 12,
-    fontWeight: "700",
-    color: Colors.ink,
-  },
-  varBadge: {
-    position: "absolute",
-    bottom: 12,
-    left: 12,
-    backgroundColor: "rgba(26, 22, 20, 0.72)",
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
   },
-  varBadgeText: {
+  statusBadgeText: {
     fontSize: 11,
     fontWeight: "700",
-    color: Colors.white,
   },
   cardBody: {
-    padding: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 5,
+  },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: 10,
   },
   dishTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 21,
+    flex: 1,
+    fontFamily: Fonts.sans,
+    fontSize: 16,
     fontWeight: "700",
     color: Colors.ink,
-    lineHeight: 26,
   },
-  statStrip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  statPill: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    gap: 4,
+  versionBadge: {
     backgroundColor: Colors.subtle,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  statValue: {
+  versionText: {
     fontFamily: Fonts.mono,
-    fontSize: 13,
-    fontWeight: "700",
-    color: Colors.ink,
-  },
-  statUnit: {
     fontSize: 11,
     fontWeight: "600",
     color: Colors.inkSecondary,
   },
-  macroTail: {
-    marginLeft: "auto",
-    fontFamily: Fonts.mono,
-    fontSize: 12,
-    fontWeight: "600",
-    color: Colors.inkMuted,
+  macroLine: {
+    fontSize: 12.5,
+    color: Colors.inkSecondary,
+    fontWeight: "500",
   },
-  fab: {
-    position: "absolute",
-    right: 18,
-    bottom: 18,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: Colors.terracotta,
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderRadius: 999,
-    ...CardShadow,
-  },
-  fabPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.97 }],
-  },
-  fabText: {
-    color: Colors.white,
-    fontSize: 15,
+  macroKcal: {
+    color: Colors.ink,
     fontWeight: "700",
   },
   center: {
@@ -503,12 +506,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   errorBanner: {
-    marginHorizontal: 16,
+    marginHorizontal: 18,
     marginBottom: 8,
-    padding: 14,
-    borderRadius: 14,
     backgroundColor: Colors.crimsonSoft,
-    gap: 6,
+    borderRadius: 12,
+    padding: 12,
   },
   errorText: {
     color: Colors.crimson,
@@ -516,35 +518,35 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   onboardCard: {
-    marginTop: 12,
-    padding: 22,
-    borderRadius: 22,
+    marginTop: 18,
     backgroundColor: Colors.surface,
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
+    padding: 20,
     alignItems: "center",
     gap: 8,
     ...CardShadow,
   },
   onboardIconWrap: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: Colors.terracottaSoft,
+    width: 54,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 4,
+    marginBottom: 2,
   },
   onboardTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 22,
-    fontWeight: "700",
+    fontFamily: Fonts.sans,
+    fontSize: 20,
+    fontWeight: "800",
     color: Colors.ink,
   },
   onboardSub: {
-    fontSize: 14,
+    fontSize: 13,
     color: Colors.inkSecondary,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   onboardActions: {
     width: "100%",
@@ -554,16 +556,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    backgroundColor: Colors.parchment,
+    backgroundColor: Colors.bg,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    borderRadius: 14,
     padding: 13,
   },
   rowIcon: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -575,29 +577,46 @@ const styles = StyleSheet.create({
   rowSub: {
     fontSize: 12,
     color: Colors.inkSecondary,
-    marginTop: 1,
+    marginTop: 2,
   },
   emptyCard: {
+    marginTop: 40,
     backgroundColor: Colors.surface,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: Colors.borderStrong,
-    padding: 36,
+    borderRadius: 18,
+    padding: 28,
     alignItems: "center",
     gap: 8,
-    marginTop: 12,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
   },
   emptyTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 18,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
     fontWeight: "700",
     color: Colors.ink,
-    textAlign: "center",
   },
   emptySub: {
-    fontSize: 14,
+    fontSize: 13,
     color: Colors.inkSecondary,
     textAlign: "center",
+  },
+  fab: {
+    position: "absolute",
+    right: 18,
+    bottom: 18,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: Colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: Colors.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  fabPressed: {
+    transform: [{ scale: 0.95 }],
   },
 });

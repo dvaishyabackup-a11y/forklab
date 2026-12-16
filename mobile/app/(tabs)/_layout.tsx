@@ -1,34 +1,29 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
-import { Colors, Fonts } from "@/constants/theme";
+import { Colors } from "@/constants/theme";
 
 export default function TabLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: Colors.terracotta,
+        headerShown: false,
+        tabBarActiveTintColor: Colors.primary,
         tabBarInactiveTintColor: Colors.inkMuted,
         tabBarStyle: {
           backgroundColor: Colors.surface,
           borderTopColor: Colors.borderSoft,
-          height: 68,
-          paddingBottom: 10,
+          borderTopWidth: 1,
+          height: 74,
+          paddingBottom: 12,
           paddingTop: 6,
         },
+        tabBarItemStyle: {
+          paddingBottom: 4,
+        },
         tabBarLabelStyle: {
-          fontSize: 12,
-          lineHeight: 16,
+          fontSize: 11,
+          lineHeight: 14,
           fontWeight: "600",
-        },
-        headerStyle: {
-          backgroundColor: Colors.parchment,
-        },
-        headerShadowVisible: false,
-        headerTitleStyle: {
-          fontFamily: Fonts.serif,
-          fontSize: 22,
-          fontWeight: "700",
-          color: Colors.ink,
         },
       }}
     >
@@ -37,10 +32,10 @@ export default function TabLayout() {
         options={{
           title: "Recipes",
           tabBarLabel: "Recipes",
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="restaurant-outline"
-              size={size}
+              name={focused ? "book" : "book-outline"}
+              size={size - 2}
               color={typeof color === "string" ? color : Colors.inkMuted}
             />
           ),
@@ -51,10 +46,10 @@ export default function TabLayout() {
         options={{
           title: "Today",
           tabBarLabel: "Today",
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="flame-outline"
-              size={size}
+              name={focused ? "calendar" : "calendar-outline"}
+              size={size - 2}
               color={typeof color === "string" ? color : Colors.inkMuted}
             />
           ),
@@ -65,10 +60,10 @@ export default function TabLayout() {
         options={{
           title: "Profile",
           tabBarLabel: "Profile",
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="person-circle-outline"
-              size={size}
+              name={focused ? "person" : "person-outline"}
+              size={size - 2}
               color={typeof color === "string" ? color : Colors.inkMuted}
             />
           ),

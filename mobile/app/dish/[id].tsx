@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
@@ -35,10 +36,17 @@ function friendlyBranchName(name: string) {
   return name.toLowerCase() === "main" ? "Original" : name;
 }
 
+function dishStatusStyle(status?: Dish["status"]) {
+  if (status === "perfected") return { label: "Perfected", bg: Colors.primarySoft, text: Colors.primary };
+  if (status === "testing") return { label: "Testing", bg: Colors.peachSoft, text: Colors.peachInk };
+  return { label: "To Try", bg: Colors.subtle, text: Colors.inkSecondary };
+}
+
 export default function DishDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const navigation = useNavigation();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [dish, setDish] = useState<Dish | null>(null);
   const [versions, setVersions] = useState<RecipeVersion[]>([]);
@@ -314,33 +322,52 @@ export default function DishDetailScreen() {
   }
 
   const photoSource = resolveDishPhoto(dish.photo_uri);
+  const statusBadge = dishStatusStyle(dish.status);
 
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        {/* Full-Bleed Hero Dish Photo + Camera Button */}
+        {/* Stitch Full-Bleed Hero Dish Photo + Floating Back & Change Buttons */}
         <View style={styles.heroWrap}>
           {photoSource ? (
             <>
               <Image source={photoSource} style={styles.heroImg} resizeMode="cover" />
               <Pressable style={styles.photoBtn} onPress={handleChangePhoto}>
-                <Ionicons name="camera" size={16} color={Colors.ink} />
+                <Ionicons name="camera-outline" size={14} color={Colors.white} />
                 <Text style={styles.photoBtnText}>Change</Text>
               </Pressable>
             </>
           ) : (
             <Pressable style={styles.heroFallback} onPress={handleChangePhoto}>
-              <Ionicons name="camera-outline" size={32} color={Colors.terracotta} />
+              <Ionicons name="camera-outline" size={30} color={Colors.primary} />
               <Text style={styles.heroFallbackText}>Add Dish Photo</Text>
             </Pressable>
           )}
+
+          <Pressable
+            style={[styles.backBtn, { top: Math.max(insets.top, 12) + 6 }]}
+            onPress={() => router.back()}
+            hitSlop={10}
+            accessibilityLabel="Back"
+          >
+            <Ionicons name="arrow-back" size={20} color={Colors.ink} />
+          </Pressable>
         </View>
 
         <View style={styles.body}>
-          {/* Action Row: Version Pill + Primary Log Meal CTA */}
+          {/* Stitch Title + Status Badge Row */}
+          <View style={styles.titleHeaderRow}>
+            <Text style={styles.dishTitle}>{dish.title}</Text>
+            <View style={[styles.statusPill, { backgroundColor: statusBadge.bg }]}>
+              <Text style={[styles.statusPillText, { color: statusBadge.text }]}>
+                {statusBadge.label}
+              </Text>
+            </View>
+          </View>
+
+          {/* Action Row: Version Dropdown + Forest Green Log Meal CTA */}
           <View style={styles.actionRow}>
             <Pressable style={styles.versionBtn} onPress={() => setVersionsSheetOpen(true)}>
-              <Ionicons name="layers-outline" size={16} color={Colors.ink} />
               <Text style={styles.versionBtnText} numberOfLines={1}>
                 {friendlyBranchName(activeBranch?.name || "main")} · {activeVersion.version_label}
               </Text>
@@ -348,33 +375,33 @@ export default function DishDetailScreen() {
             </Pressable>
 
             <Pressable style={styles.logCta} onPress={() => setLogSheetOpen(true)}>
-              <Ionicons name="add-circle-outline" size={18} color={Colors.white} />
+              <Ionicons name="add-circle-outline" size={17} color={Colors.white} />
               <Text style={styles.logCtaText}>Log Meal</Text>
             </Pressable>
           </View>
 
-          {/* Clean 4-Column Macro Strip (NO cost!) */}
+          {/* Stitch 4-Column Macro Strip (Label on top, bold value below) */}
           <View style={styles.macroCard}>
             <View style={styles.macroCol}>
-              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.kcal)}</Text>
               <Text style={styles.macroLbl}>Calories</Text>
+              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.kcal)}</Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.macroCol}>
-              <Text style={[styles.macroVal, { color: Colors.herb }]}>
+              <Text style={styles.macroLbl}>Protein</Text>
+              <Text style={styles.macroVal}>
                 {Math.round(activeVersion.per_serving_macros.protein_g)}g
               </Text>
-              <Text style={styles.macroLbl}>Protein</Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.macroCol}>
-              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.carbs_g)}g</Text>
               <Text style={styles.macroLbl}>Carbs</Text>
+              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.carbs_g)}g</Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.macroCol}>
-              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.fat_g)}g</Text>
               <Text style={styles.macroLbl}>Fat</Text>
+              <Text style={styles.macroVal}>{Math.round(activeVersion.per_serving_macros.fat_g)}g</Text>
             </View>
           </View>
 
@@ -400,20 +427,23 @@ export default function DishDetailScreen() {
           {/* TAB 1: RECIPE */}
           {tab === "recipe" ? (
             <View style={{ gap: 16 }}>
-              {/* Ingredients + Clean Serving Stepper */}
-              <View style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.cardTitle}>Ingredients</Text>
-                  <View style={styles.stepper}>
-                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings - 0.5)}>
-                      <Ionicons name="remove" size={16} color={Colors.ink} />
-                    </Pressable>
-                    <Text style={styles.stepValue}>{scaleServings} srv</Text>
-                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings + 0.5)}>
-                      <Ionicons name="add" size={16} color={Colors.ink} />
-                    </Pressable>
-                  </View>
+              {/* Stitch Dedicated Servings Stepper Row */}
+              <View style={styles.servingsRow}>
+                <Text style={styles.servingsLabel}>Servings</Text>
+                <View style={styles.stepper}>
+                  <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings - 0.5)}>
+                    <Ionicons name="remove" size={16} color={Colors.ink} />
+                  </Pressable>
+                  <Text style={styles.stepValue}>{scaleServings} srv</Text>
+                  <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings + 0.5)}>
+                    <Ionicons name="add" size={16} color={Colors.ink} />
+                  </Pressable>
                 </View>
+              </View>
+
+              {/* Ingredients */}
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Ingredients</Text>
 
                 {(activeVersion.ingredients || []).map((ing, i) => (
                   <View key={ing.id || i} style={styles.ingRow}>
@@ -425,7 +455,7 @@ export default function DishDetailScreen() {
                 ))}
 
                 <Pressable style={styles.editInlineBtn} onPress={() => setEditorOpen(true)}>
-                  <Ionicons name="create-outline" size={16} color={Colors.terracotta} />
+                  <Ionicons name="create-outline" size={15} color={Colors.ink} />
                   <Text style={styles.editInlineText}>Edit &amp; Save New Version</Text>
                 </Pressable>
               </View>
@@ -929,18 +959,29 @@ export default function DishDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: Colors.parchment },
+  screen: { flex: 1, backgroundColor: Colors.bg },
   scrollContent: { paddingBottom: 42 },
-  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  center: { flex: 1, backgroundColor: Colors.bg, alignItems: "center", justifyContent: "center" },
   heroWrap: {
     width: "100%",
-    height: 220,
-    backgroundColor: "#F6ECE4",
+    height: 240,
+    backgroundColor: Colors.primarySoft,
     position: "relative",
   },
   heroImg: { width: "100%", height: "100%" },
-  heroFallback: { flex: 1, alignItems: "center", justifyContent: "center", gap: 6 },
-  heroFallbackText: { fontSize: 14, fontWeight: "700", color: Colors.terracotta },
+  heroFallback: { flex: 1, alignItems: "center", justifyContent: "center", gap: 8, paddingTop: 28 },
+  heroFallbackText: { fontSize: 14, fontWeight: "700", color: Colors.primary },
+  backBtn: {
+    position: "absolute",
+    left: 16,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "rgba(255, 255, 255, 0.94)",
+    alignItems: "center",
+    justifyContent: "center",
+    ...CardShadow,
+  },
   photoBtn: {
     position: "absolute",
     right: 14,
@@ -948,14 +989,38 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    backgroundColor: "rgba(22, 30, 26, 0.72)",
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 999,
-    ...CardShadow,
   },
-  photoBtnText: { fontSize: 12, fontWeight: "700", color: Colors.ink },
-  body: { padding: 16, gap: 14 },
+  photoBtnText: { fontSize: 12, fontWeight: "600", color: Colors.white },
+  body: { paddingHorizontal: 18, paddingTop: 18, gap: 14 },
+  titleHeaderRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  dishTitle: {
+    flex: 1,
+    fontFamily: Fonts.sans,
+    fontSize: 23,
+    fontWeight: "800",
+    color: Colors.ink,
+    letterSpacing: -0.4,
+    lineHeight: 28,
+  },
+  statusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    marginTop: 3,
+  },
+  statusPillText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
   actionRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   versionBtn: {
     flex: 1,
@@ -964,49 +1029,59 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: Colors.surface,
     borderWidth: 1,
-    borderColor: Colors.borderSoft,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
-    ...CardShadow,
+    borderColor: Colors.borderStrong,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: 12,
   },
-  versionBtnText: { flex: 1, fontSize: 14, fontWeight: "700", color: Colors.ink },
+  versionBtnText: { flex: 1, fontSize: 13.5, fontWeight: "700", color: Colors.ink },
   logCta: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    backgroundColor: Colors.terracotta,
+    backgroundColor: Colors.primary,
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 14,
-    ...CardShadow,
+    paddingVertical: 11,
+    borderRadius: 12,
   },
-  logCtaText: { color: Colors.white, fontSize: 14, fontWeight: "700" },
+  logCtaText: { color: Colors.white, fontSize: 13.5, fontWeight: "700" },
   macroCard: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: Colors.surface,
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    paddingVertical: 14,
+    paddingVertical: 13,
     paddingHorizontal: 8,
     ...CardShadow,
   },
-  macroCol: { flex: 1, alignItems: "center", gap: 2 },
-  macroVal: { fontFamily: Fonts.mono, fontSize: 17, fontWeight: "700", color: Colors.ink },
+  macroCol: { flex: 1, alignItems: "center", gap: 3 },
+  macroVal: { fontFamily: Fonts.sans, fontSize: 16, fontWeight: "800", color: Colors.ink },
   macroLbl: { fontSize: 11, fontWeight: "600", color: Colors.inkMuted },
-  divider: { width: 1, height: 28, backgroundColor: Colors.borderSoft },
+  divider: { width: 1, height: 26, backgroundColor: Colors.borderSoft },
   segmentRow: {
     flexDirection: "row",
     backgroundColor: Colors.subtle,
     borderRadius: 12,
     padding: 4,
   },
-  segmentBtn: { flex: 1, paddingVertical: 10, borderRadius: 9, alignItems: "center" },
-  segmentActive: { backgroundColor: Colors.surface },
-  segmentText: { fontSize: 13, fontWeight: "700", color: Colors.inkSecondary },
-  segmentTextActive: { color: Colors.ink },
+  segmentBtn: { flex: 1, paddingVertical: 9, borderRadius: 9, alignItems: "center" },
+  segmentActive: { backgroundColor: Colors.surface, ...CardShadow },
+  segmentText: { fontSize: 13, fontWeight: "600", color: Colors.inkSecondary },
+  segmentTextActive: { color: Colors.ink, fontWeight: "700" },
+  servingsRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: Colors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  servingsLabel: { fontSize: 14, fontWeight: "700", color: Colors.ink },
   card: {
     backgroundColor: Colors.surface,
     borderRadius: 18,
@@ -1016,61 +1091,57 @@ const styles = StyleSheet.create({
     gap: 12,
     ...CardShadow,
   },
-  cardTitle: { fontFamily: Fonts.serif, fontSize: 19, fontWeight: "700", color: Colors.ink },
+  cardTitle: { fontFamily: Fonts.sans, fontSize: 16, fontWeight: "700", color: Colors.ink },
   rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   stepper: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    backgroundColor: Colors.parchment,
-    borderRadius: 999,
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-    borderWidth: 1,
-    borderColor: Colors.borderSoft,
+    gap: 12,
   },
   stepBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: Colors.surface,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: Colors.subtle,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
     alignItems: "center",
     justifyContent: "center",
   },
-  stepValue: { fontFamily: Fonts.mono, fontSize: 13, fontWeight: "700", color: Colors.ink, minWidth: 36, textAlign: "center" },
+  stepValue: { fontFamily: Fonts.mono, fontSize: 13.5, fontWeight: "700", color: Colors.ink, minWidth: 42, textAlign: "center" },
   ingRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSoft,
   },
-  ingName: { flex: 1, fontSize: 15, fontWeight: "600", color: Colors.ink },
-  ingQty: { fontFamily: Fonts.mono, fontSize: 13, color: Colors.inkSecondary },
+  ingName: { flex: 1, fontSize: 14.5, fontWeight: "500", color: Colors.ink },
+  ingQty: { fontFamily: Fonts.mono, fontSize: 13, fontWeight: "600", color: Colors.inkSecondary },
   editInlineBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
     paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: Colors.terracottaSoft,
+    borderRadius: 11,
+    backgroundColor: Colors.subtle,
     marginTop: 4,
   },
-  editInlineText: { fontSize: 14, fontWeight: "700", color: Colors.terracotta },
+  editInlineText: { fontSize: 13, fontWeight: "700", color: Colors.ink },
   stepRow: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
   stepBubble: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: Colors.terracottaSoft,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
     marginTop: 1,
   },
-  stepNum: { fontFamily: Fonts.mono, fontSize: 12, fontWeight: "700", color: Colors.terracotta },
-  stepText: { flex: 1, fontSize: 15, color: Colors.ink, lineHeight: 22 },
+  stepNum: { fontFamily: Fonts.mono, fontSize: 11.5, fontWeight: "700", color: Colors.primary },
+  stepText: { flex: 1, fontSize: 14.5, color: Colors.ink, lineHeight: 21 },
   ratingRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   rateChip: {
     paddingHorizontal: 11,

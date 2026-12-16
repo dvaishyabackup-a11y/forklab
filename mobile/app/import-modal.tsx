@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import {
@@ -23,16 +24,16 @@ import { File } from "expo-file-system";
 import { Ionicons } from "@expo/vector-icons";
 import { useShareIntentContext } from "expo-share-intent";
 import { api } from "@/lib/api";
-import type { Ingredient, IngredientInput, RecipeSummary } from "@/lib/types";
+import type { AIQuotaStatus, Ingredient, IngredientInput, RecipeSummary } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
 
 type Mode = "photo" | "voice" | "reel" | "manual";
 
-const MODES: { key: Mode; label: string; icon: keyof typeof Ionicons.glyphMap; color: string }[] = [
-  { key: "photo", label: "Scan Photo", icon: "camera-outline", color: Colors.herb },
-  { key: "voice", label: "Speak", icon: "mic-outline", color: Colors.saffron },
-  { key: "reel", label: "Paste / Link", icon: "document-text-outline", color: Colors.terracotta },
-  { key: "manual", label: "Write", icon: "create-outline", color: Colors.ink },
+const MODES: { key: Mode; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { key: "photo", label: "Scan", icon: "scan-outline" },
+  { key: "voice", label: "Voice", icon: "mic-outline" },
+  { key: "reel", label: "Reel", icon: "link-outline" },
+  { key: "manual", label: "Write", icon: "create-outline" },
 ];
 
 const SAMPLE_CAPTION = `Smoky High-Protein Chicken Tikka Wraps
@@ -64,6 +65,11 @@ export default function ImportModalScreen() {
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [sharedBanner, setSharedBanner] = useState("");
+  const [aiQuota, setAiQuota] = useState<AIQuotaStatus>({
+    used: 0,
+    limit: 15,
+    remaining: 15,
+  });
 
   // Voice recording state
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -80,7 +86,7 @@ export default function ImportModalScreen() {
   // Reel / Caption state
   const [reelUrl, setReelUrl] = useState("");
   const [reelCaption, setReelCaption] = useState("");
-  const [showCaptionBox, setShowCaptionBox] = useState(true);
+  const [showCaptionBox, setShowCaptionBox] = useState(false);
 
   // Scratch dish state
   const [title, setTitle] = useState("");
@@ -93,6 +99,15 @@ export default function ImportModalScreen() {
   const [ingOptions, setIngOptions] = useState<Ingredient[]>([]);
   const [items, setItems] = useState<IngredientInput[]>([]);
   const [preview, setPreview] = useState<RecipeSummary | null>(null);
+
+  useEffect(() => {
+    api
+      .getMe()
+      .then((res) => {
+        if (res.ai_quota) setAiQuota(res.ai_quota);
+      })
+      .catch(() => {});
+  }, []);
 
   const runReelImport = useCallback(
     async (urlInput: string, captionInput: string) => {
@@ -145,9 +160,10 @@ export default function ImportModalScreen() {
     if (firstImage?.path) {
       setMode("photo");
       setSharedBanner("Shared image ready to scan");
-      const fileUri = firstImage.path.startsWith("file://") || firstImage.path.startsWith("content://")
-        ? firstImage.path
-        : `file://${firstImage.path}`;
+      const fileUri =
+        firstImage.path.startsWith("file://") || firstImage.path.startsWith("content://")
+          ? firstImage.path
+          : `file://${firstImage.path}`;
       setPhotoUri(fileUri);
       setPhotoMime(firstImage.mimeType || "image/jpeg");
       new File(fileUri)
@@ -158,20 +174,18 @@ export default function ImportModalScreen() {
       return;
     }
 
-    const sharedUrl = shareIntent.webUrl?.trim() || "";
-    const rawText = shareIntent.text?.trim() || "";
-    const urlFromText = rawText.match(/https?:\/\/\S+/i)?.[0] || "";
-    const finalUrl = sharedUrl || urlFromText;
-    const extraCaption = rawText.replace(finalUrl, "").trim();
-
-    if (finalUrl || rawText) {
+    const sharedText = (shareIntent.webUrl || shareIntent.text || "").trim();
+    if (sharedText) {
       setMode("reel");
+      const urlMatch = sharedText.match(/https?:\/\/\S+/i);
+      const finalUrl = urlMatch ? urlMatch[0] : "";
+      const extraCaption = sharedText.replace(finalUrl, "").trim();
       setReelUrl(finalUrl);
       if (extraCaption.length > 15) {
         setReelCaption(extraCaption);
         setShowCaptionBox(true);
       }
-      setSharedBanner("Shared to ForkLab");
+      setSharedBanner("Shared from Instagram");
       resetShareIntent();
       runReelImport(finalUrl, extraCaption.length > 15 ? extraCaption : "");
     }
@@ -228,13 +242,10 @@ export default function ImportModalScreen() {
   }
 
   async function stopRecording() {
-    setError("");
     try {
       await recorder.stop();
       if (recorder.uri) {
         setRecordedUri(recorder.uri);
-      } else {
-        setError("No audio saved — try again.");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not stop recording");
@@ -242,10 +253,13 @@ export default function ImportModalScreen() {
   }
 
   async function handleExtractVoice() {
-    if (!recordedUri) return;
+    if (!recordedUri) {
+      setError("Record your recipe first.");
+      return;
+    }
     setError("");
     setSubmitting(true);
-    setStatusMsg("Extracting spoken recipe...");
+    setStatusMsg("Transcribing & calculating macros...");
     try {
       const audioFile = new File(recordedUri);
       const base64 = await audioFile.base64();
@@ -372,530 +386,644 @@ export default function ImportModalScreen() {
   const seconds = Math.floor((recorderState.durationMillis || 0) / 1000);
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      {/* Clean 2x2 Mode Tile Picker */}
-      <View style={styles.modeGrid}>
-        {MODES.map((m) => {
-          const active = mode === m.key;
-          return (
-            <Pressable
-              key={m.key}
-              style={[styles.modeTile, active && styles.modeTileActive]}
-              onPress={() => {
-                setMode(m.key);
-                setError("");
-                setStatusMsg("");
-              }}
-            >
-              <Ionicons
-                name={m.icon}
-                size={20}
-                color={active ? Colors.white : m.color}
-              />
-              <Text style={[styles.modeLabel, active && styles.modeLabelActive]}>
-                {m.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+    <SafeAreaView style={styles.screen} edges={["top", "bottom"]}>
+      {/* Stitch Modal Top Header */}
+      <View style={styles.modalHeader}>
+        <Text style={styles.modalTitle}>Add Recipe</Text>
+        <Pressable
+          style={styles.closeBtn}
+          onPress={() => router.back()}
+          hitSlop={10}
+          accessibilityLabel="Close"
+        >
+          <Ionicons name="close" size={18} color={Colors.inkSecondary} />
+        </Pressable>
       </View>
 
-      {sharedBanner ? (
-        <View style={styles.sharedPill}>
-          <Ionicons name="share-social-outline" size={15} color={Colors.herb} />
-          <Text style={styles.sharedPillText}>{sharedBanner}</Text>
-        </View>
-      ) : null}
-
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
-
-      {statusMsg ? (
-        <View style={styles.statusBox}>
-          <ActivityIndicator size="small" color={Colors.herb} />
-          <Text style={styles.statusText}>{statusMsg}</Text>
-        </View>
-      ) : null}
-
-      {/* MODE 1: REEL LINK (WITH AUTO-FETCH + OPTIONAL CAPTION FALLBACK) */}
-      {mode === "reel" ? (
-        <View style={styles.card}>
-          <Text style={styles.hint}>
-            Share any Reel directly from Instagram → ForkLab, or paste a link below.
-          </Text>
-
-          <Text style={styles.label}>Instagram Reel URL</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="https://instagram.com/reel/..."
-            placeholderTextColor={Colors.inkMuted}
-            value={reelUrl}
-            onChangeText={setReelUrl}
-            autoCapitalize="none"
-          />
-
-          <View style={styles.rowBetween}>
-            <Pressable onPress={() => setShowCaptionBox((v) => !v)}>
-              <Text style={styles.linkText}>
-                {showCaptionBox ? "Hide caption box" : "+ Paste caption manually"}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setReelUrl("https://instagram.com/reel/smoky-tikka-wraps");
-                setReelCaption(SAMPLE_CAPTION);
-                setShowCaptionBox(true);
-              }}
-            >
-              <Text style={styles.mutedLink}>Try sample</Text>
-            </Pressable>
-          </View>
-
-          {showCaptionBox ? (
-            <TextInput
-              style={[styles.input, styles.multiline]}
-              multiline
-              numberOfLines={6}
-              textAlignVertical="top"
-              placeholder="Paste Reel caption if Instagram hid it..."
-              placeholderTextColor={Colors.inkMuted}
-              value={reelCaption}
-              onChangeText={setReelCaption}
-            />
-          ) : null}
-
-          <Pressable
-            style={[styles.submitBtn, submitting && styles.disabled]}
-            onPress={() => runReelImport(reelUrl, reelCaption)}
-            disabled={submitting}
-          >
-            {submitting ? (
-              <ActivityIndicator color={Colors.white} />
-            ) : (
-              <Text style={styles.submitText}>Import Recipe</Text>
-            )}
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* MODE 2: SCAN PHOTO / SCREENSHOT */}
-      {mode === "photo" ? (
-        <View style={styles.card}>
-          <Text style={styles.hint}>
-            Snap a recipe page or pick a Reel screenshot listing ingredients.
-          </Text>
-
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            <Pressable style={styles.photoActionBtn} onPress={() => takePhoto(false)}>
-              <Ionicons name="camera-outline" size={20} color={Colors.terracotta} />
-              <Text style={styles.photoActionText}>Camera</Text>
-            </Pressable>
-            <Pressable style={styles.photoActionBtn} onPress={() => pickFromGallery(false)}>
-              <Ionicons name="images-outline" size={20} color={Colors.herb} />
-              <Text style={styles.photoActionText}>Gallery</Text>
-            </Pressable>
-          </View>
-
-          {photoUri ? (
-            <Image source={{ uri: photoUri }} style={styles.previewImg} resizeMode="cover" />
-          ) : (
-            <View style={styles.photoPlaceholder}>
-              <Ionicons name="scan-outline" size={30} color={Colors.inkMuted} />
-              <Text style={styles.placeholderText}>No image selected</Text>
-            </View>
-          )}
-
-          <TextInput
-            style={styles.input}
-            placeholder="Dish name (optional)"
-            placeholderTextColor={Colors.inkMuted}
-            value={photoTitleHint}
-            onChangeText={setPhotoTitleHint}
-          />
-
-          <Pressable
-            style={[styles.submitBtn, (!photoBase64 || submitting) && styles.disabled]}
-            onPress={handleExtractPhoto}
-            disabled={!photoBase64 || submitting}
-          >
-            {submitting ? (
-              <ActivityIndicator color={Colors.white} />
-            ) : (
-              <Text style={styles.submitText}>Extract Recipe</Text>
-            )}
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* MODE 3: VOICE DICTATION */}
-      {mode === "voice" ? (
-        <View style={styles.card}>
-          <Text style={styles.hint}>Speak ingredients &amp; steps in English or Hinglish.</Text>
-
-          <View style={styles.voiceBox}>
-            <Pressable
-              style={[
-                styles.micBtn,
-                recorderState.isRecording ? styles.micBtnRecording : styles.micBtnIdle,
-              ]}
-              onPress={recorderState.isRecording ? stopRecording : startRecording}
-            >
-              <Ionicons
-                name={recorderState.isRecording ? "stop" : "mic"}
-                size={32}
-                color={Colors.white}
-              />
-            </Pressable>
-
-            <Text style={styles.voiceTitle}>
-              {recorderState.isRecording
-                ? `Recording · ${seconds}s`
-                : recordedUri
-                ? "Ready to extract"
-                : "Tap mic to speak"}
-            </Text>
-          </View>
-
-          <TextInput
-            style={styles.input}
-            placeholder="Dish name (optional)"
-            placeholderTextColor={Colors.inkMuted}
-            value={voiceTitleHint}
-            onChangeText={setVoiceTitleHint}
-          />
-
-          <Pressable
-            style={[
-              styles.submitBtn,
-              (!recordedUri || recorderState.isRecording || submitting) && styles.disabled,
-            ]}
-            onPress={handleExtractVoice}
-            disabled={!recordedUri || recorderState.isRecording || submitting}
-          >
-            {submitting ? (
-              <ActivityIndicator color={Colors.white} />
-            ) : (
-              <Text style={styles.submitText}>Extract Spoken Recipe</Text>
-            )}
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* MODE 4: WRITE FROM SCRATCH (+ OPTIONAL COVER PHOTO) */}
-      {mode === "manual" ? (
-        <View style={styles.card}>
-          <Pressable style={styles.coverPicker} onPress={promptCoverPhoto}>
-            {dishPhotoUri ? (
-              <Image source={{ uri: dishPhotoUri }} style={styles.coverPreview} resizeMode="cover" />
-            ) : (
-              <View style={styles.coverPickerInner}>
-                <Ionicons name="camera-outline" size={22} color={Colors.terracotta} />
-                <Text style={styles.coverPickerText}>Add Dish Photo (optional)</Text>
-              </View>
-            )}
-          </Pressable>
-
-          <Text style={styles.label}>Recipe Name</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. High-Protein Paneer Bhurji"
-            placeholderTextColor={Colors.inkMuted}
-            value={title}
-            onChangeText={setTitle}
-          />
-
-          <Text style={styles.label}>Servings</Text>
-          <TextInput
-            style={[styles.input, { fontFamily: Fonts.mono }]}
-            keyboardType="decimal-pad"
-            value={servings}
-            onChangeText={setServings}
-          />
-
-          <Text style={styles.label}>Add Ingredients</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Search paneer, dahi, ghee, chicken..."
-            placeholderTextColor={Colors.inkMuted}
-            value={ingQuery}
-            onChangeText={setIngQuery}
-          />
-
-          <View style={styles.chipWrap}>
-            {ingOptions.slice(0, 6).map((ing) => (
+      {/* Stitch 4-Icon Horizontal Mode Switcher */}
+      <View style={styles.modeBarWrap}>
+        <View style={styles.modeBar}>
+          {MODES.map((m) => {
+            const active = mode === m.key;
+            return (
               <Pressable
-                key={ing.id}
-                style={styles.ingChip}
+                key={m.key}
+                style={[styles.modeTab, active && styles.modeTabActive]}
                 onPress={() => {
-                  setItems((prev) => [
-                    ...prev,
-                    {
-                      ingredient_id: ing.id,
-                      display_name: ing.name,
-                      quantity: 100,
-                      unit: "g",
-                    },
-                  ]);
-                  setIngQuery("");
+                  setMode(m.key);
+                  setError("");
+                  setStatusMsg("");
                 }}
               >
-                <Text style={styles.ingChipText}>+ {ing.name}</Text>
+                <Ionicons
+                  name={m.icon}
+                  size={17}
+                  color={active ? Colors.primary : Colors.inkSecondary}
+                />
+                <Text style={[styles.modeLabel, active && styles.modeLabelActive]}>
+                  {m.label}
+                </Text>
               </Pressable>
-            ))}
+            );
+          })}
+        </View>
+      </View>
+
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        {sharedBanner ? (
+          <View style={styles.sharedPill}>
+            <Ionicons name="share-social-outline" size={14} color={Colors.primary} />
+            <Text style={styles.sharedPillText}>{sharedBanner}</Text>
           </View>
+        ) : null}
 
-          {items.map((item, idx) => (
-            <View key={`${item.display_name}-${idx}`} style={styles.ingRow}>
-              <Text style={styles.ingName} numberOfLines={1}>
-                {item.display_name}
+        {error ? (
+          <View style={styles.errorBox}>
+            <Ionicons name="alert-circle-outline" size={16} color={Colors.crimson} />
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : null}
+
+        {statusMsg ? (
+          <View style={styles.statusBox}>
+            <ActivityIndicator size="small" color={Colors.primary} />
+            <Text style={styles.statusText}>{statusMsg}</Text>
+          </View>
+        ) : null}
+
+        {/* MODE 1: SCAN PHOTO (Stitch Dashed Dropzone) */}
+        {mode === "photo" ? (
+          <View style={{ gap: 14 }}>
+            {photoUri ? (
+              <View style={styles.card}>
+                <Image source={{ uri: photoUri }} style={styles.previewImg} resizeMode="cover" />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Dish name (optional)"
+                  placeholderTextColor={Colors.inkMuted}
+                  value={photoTitleHint}
+                  onChangeText={setPhotoTitleHint}
+                />
+                <Pressable
+                  style={[styles.primaryBtn, (!photoBase64 || submitting) && styles.disabled]}
+                  onPress={handleExtractPhoto}
+                  disabled={!photoBase64 || submitting}
+                >
+                  {submitting ? (
+                    <ActivityIndicator color={Colors.white} />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Extract Recipe</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.dropzone}>
+                <View style={styles.dropIconCircle}>
+                  <Ionicons name="scan-outline" size={26} color={Colors.primary} />
+                </View>
+                <Text style={styles.dropTitle}>Scan a Dish or Recipe</Text>
+                <Text style={styles.dropSub}>
+                  Capture a cookbook page, handwritten note, or plated meal.
+                </Text>
+                {aiQuota ? (
+                  <View style={styles.quotaPill}>
+                    <Text style={styles.quotaText}>
+                      {aiQuota.remaining} of {aiQuota.limit} AI scans left today
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        {/* MODE 2: VOICE DICTATION */}
+        {mode === "voice" ? (
+          <View style={styles.card}>
+            <Text style={styles.hint}>Speak ingredients &amp; steps in English or Hinglish.</Text>
+
+            <View style={styles.voiceBox}>
+              <Pressable
+                style={[
+                  styles.micBtn,
+                  recorderState.isRecording ? styles.micBtnRecording : styles.micBtnIdle,
+                ]}
+                onPress={recorderState.isRecording ? stopRecording : startRecording}
+              >
+                <Ionicons
+                  name={recorderState.isRecording ? "stop" : "mic"}
+                  size={30}
+                  color={Colors.white}
+                />
+              </Pressable>
+
+              <Text style={styles.voiceTitle}>
+                {recorderState.isRecording
+                  ? `Recording · ${seconds}s`
+                  : recordedUri
+                  ? "Ready to extract"
+                  : "Tap mic to speak"}
               </Text>
-              <TextInput
-                style={styles.smallInput}
-                keyboardType="decimal-pad"
-                value={String(item.quantity)}
-                onChangeText={(t) => {
-                  const qty = Number(t) || 0;
-                  setItems((prev) =>
-                    prev.map((it, i) => (i === idx ? { ...it, quantity: qty } : it))
-                  );
+            </View>
+
+            <TextInput
+              style={styles.input}
+              placeholder="Dish name (optional)"
+              placeholderTextColor={Colors.inkMuted}
+              value={voiceTitleHint}
+              onChangeText={setVoiceTitleHint}
+            />
+
+            <Pressable
+              style={[
+                styles.primaryBtn,
+                (!recordedUri || recorderState.isRecording || submitting) && styles.disabled,
+              ]}
+              onPress={handleExtractVoice}
+              disabled={!recordedUri || recorderState.isRecording || submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color={Colors.white} />
+              ) : (
+                <Text style={styles.primaryBtnText}>Extract Spoken Recipe</Text>
+              )}
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* MODE 3: REEL LINK */}
+        {mode === "reel" ? (
+          <View style={styles.card}>
+            <Text style={styles.hint}>
+              Share any Reel directly from Instagram → ForkLab, or paste a link below.
+            </Text>
+
+            <Text style={styles.label}>Instagram Reel URL</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="https://instagram.com/reel/..."
+              placeholderTextColor={Colors.inkMuted}
+              value={reelUrl}
+              onChangeText={setReelUrl}
+              autoCapitalize="none"
+            />
+
+            <View style={styles.rowBetween}>
+              <Pressable onPress={() => setShowCaptionBox((v) => !v)}>
+                <Text style={styles.linkText}>
+                  {showCaptionBox ? "Hide caption box" : "+ Paste caption manually"}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setReelUrl("https://instagram.com/reel/smoky-tikka-wraps");
+                  setReelCaption(SAMPLE_CAPTION);
+                  setShowCaptionBox(true);
                 }}
-              />
-              <TextInput
-                style={styles.smallInput}
-                value={item.unit}
-                autoCapitalize="none"
-                onChangeText={(u) =>
-                  setItems((prev) =>
-                    prev.map((it, i) => (i === idx ? { ...it, unit: u } : it))
-                  )
-                }
-              />
-              <Pressable onPress={() => setItems((prev) => prev.filter((_, i) => i !== idx))}>
-                <Ionicons name="close-circle" size={18} color={Colors.inkMuted} />
+              >
+                <Text style={styles.mutedLink}>Try sample</Text>
               </Pressable>
             </View>
-          ))}
 
-          {preview ? (
-            <View style={styles.macroPreview}>
-              <Text style={styles.macroPreviewText}>
-                {Math.round(preview.per_serving_macros.kcal)} kcal ·{" "}
-                {Math.round(preview.per_serving_macros.protein_g)}g P ·{" "}
-                {Math.round(preview.per_serving_macros.carbs_g)}g C ·{" "}
-                {Math.round(preview.per_serving_macros.fat_g)}g F
-              </Text>
+            {showCaptionBox ? (
+              <TextInput
+                style={[styles.input, styles.multiline]}
+                multiline
+                numberOfLines={6}
+                textAlignVertical="top"
+                placeholder="Paste Reel caption if Instagram hid it..."
+                placeholderTextColor={Colors.inkMuted}
+                value={reelCaption}
+                onChangeText={setReelCaption}
+              />
+            ) : null}
+
+            <Pressable
+              style={[styles.primaryBtn, submitting && styles.disabled]}
+              onPress={() => runReelImport(reelUrl, reelCaption)}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color={Colors.white} />
+              ) : (
+                <Text style={styles.primaryBtnText}>Import Recipe</Text>
+              )}
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* MODE 4: WRITE FROM SCRATCH */}
+        {mode === "manual" ? (
+          <View style={styles.card}>
+            <Pressable style={styles.coverPicker} onPress={promptCoverPhoto}>
+              {dishPhotoUri ? (
+                <Image source={{ uri: dishPhotoUri }} style={styles.coverPreview} resizeMode="cover" />
+              ) : (
+                <View style={styles.coverPickerInner}>
+                  <Ionicons name="camera-outline" size={20} color={Colors.primary} />
+                  <Text style={styles.coverPickerText}>Add Dish Photo (optional)</Text>
+                </View>
+              )}
+            </Pressable>
+
+            <Text style={styles.label}>Recipe Name</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g. High-Protein Paneer Bhurji"
+              placeholderTextColor={Colors.inkMuted}
+              value={title}
+              onChangeText={setTitle}
+            />
+
+            <Text style={styles.label}>Servings</Text>
+            <TextInput
+              style={[styles.input, { fontFamily: Fonts.mono }]}
+              keyboardType="decimal-pad"
+              value={servings}
+              onChangeText={setServings}
+            />
+
+            <Text style={styles.label}>Add Ingredients</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Search paneer, dahi, ghee, chicken..."
+              placeholderTextColor={Colors.inkMuted}
+              value={ingQuery}
+              onChangeText={setIngQuery}
+            />
+
+            <View style={styles.chipWrap}>
+              {ingOptions.slice(0, 6).map((ing) => (
+                <Pressable
+                  key={ing.id}
+                  style={styles.ingChip}
+                  onPress={() => {
+                    setItems((prev) => [
+                      ...prev,
+                      {
+                        ingredient_id: ing.id,
+                        display_name: ing.name,
+                        quantity: 100,
+                        unit: "g",
+                      },
+                    ]);
+                    setIngQuery("");
+                  }}
+                >
+                  <Text style={styles.ingChipText}>+ {ing.name}</Text>
+                </Pressable>
+              ))}
             </View>
-          ) : null}
 
-          <Text style={styles.label}>Steps</Text>
-          <TextInput
-            style={[styles.input, { minHeight: 88 }]}
-            multiline
-            textAlignVertical="top"
-            value={stepsText}
-            onChangeText={setStepsText}
-          />
+            {items.map((item, idx) => (
+              <View key={`${item.display_name}-${idx}`} style={styles.ingRow}>
+                <Text style={styles.ingName} numberOfLines={1}>
+                  {item.display_name}
+                </Text>
+                <TextInput
+                  style={styles.smallInput}
+                  keyboardType="decimal-pad"
+                  value={String(item.quantity)}
+                  onChangeText={(t) => {
+                    const qty = Number(t) || 0;
+                    setItems((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, quantity: qty } : it))
+                    );
+                  }}
+                />
+                <TextInput
+                  style={styles.smallInput}
+                  value={item.unit}
+                  autoCapitalize="none"
+                  onChangeText={(u) =>
+                    setItems((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, unit: u } : it))
+                    )
+                  }
+                />
+                <Pressable onPress={() => setItems((prev) => prev.filter((_, i) => i !== idx))}>
+                  <Ionicons name="close-circle" size={18} color={Colors.inkMuted} />
+                </Pressable>
+              </View>
+            ))}
 
-          <Pressable
-            style={[styles.submitBtn, submitting && styles.disabled]}
-            onPress={handleCreateManual}
-            disabled={submitting}
-          >
-            <Text style={styles.submitText}>{submitting ? "Saving..." : "Save Recipe"}</Text>
+            {preview ? (
+              <View style={styles.macroPreview}>
+                <Text style={styles.macroPreviewText}>
+                  {Math.round(preview.per_serving_macros.kcal)} kcal ·{" "}
+                  {Math.round(preview.per_serving_macros.protein_g)}g P ·{" "}
+                  {Math.round(preview.per_serving_macros.carbs_g)}g C ·{" "}
+                  {Math.round(preview.per_serving_macros.fat_g)}g F
+                </Text>
+              </View>
+            ) : null}
+
+            <Text style={styles.label}>Steps</Text>
+            <TextInput
+              style={[styles.input, { minHeight: 86 }]}
+              multiline
+              textAlignVertical="top"
+              value={stepsText}
+              onChangeText={setStepsText}
+            />
+
+            <Pressable
+              style={[styles.primaryBtn, submitting && styles.disabled]}
+              onPress={handleCreateManual}
+              disabled={submitting}
+            >
+              <Text style={styles.primaryBtnText}>{submitting ? "Saving..." : "Save Recipe"}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </ScrollView>
+
+      {/* Stitch Bottom Action Footer for Scan Mode */}
+      {mode === "photo" ? (
+        <View style={styles.scanFooter}>
+          <Pressable style={styles.uploadBtn} onPress={() => pickFromGallery(false)}>
+            <Ionicons name="cloud-upload-outline" size={18} color={Colors.ink} />
+            <Text style={styles.uploadBtnText}>Upload</Text>
+          </Pressable>
+          <Pressable style={styles.cameraBtn} onPress={() => takePhoto(false)}>
+            <Ionicons name="camera-outline" size={18} color={Colors.white} />
+            <Text style={styles.cameraBtnText}>Camera</Text>
           </Pressable>
         </View>
       ) : null}
-    </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: Colors.parchment },
-  content: { padding: 16, gap: 14, paddingBottom: 42 },
-  modeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  modeTile: {
-    width: "48%",
+  screen: { flex: 1, backgroundColor: Colors.surface },
+  modalHeader: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 12,
+  },
+  modalTitle: {
+    fontFamily: Fonts.sans,
+    fontSize: 20,
+    fontWeight: "800",
+    color: Colors.ink,
+    letterSpacing: -0.3,
+  },
+  closeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: Colors.subtle,
+    alignItems: "center",
     justifyContent: "center",
-    gap: 8,
-    paddingVertical: 14,
+  },
+  modeBarWrap: {
+    paddingHorizontal: 18,
+    paddingBottom: 14,
+  },
+  modeBar: {
+    flexDirection: "row",
+    backgroundColor: Colors.subtle,
     borderRadius: 14,
+    padding: 4,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  modeTabActive: {
+    backgroundColor: Colors.surface,
+    ...CardShadow,
+  },
+  modeLabel: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: Colors.inkSecondary,
+  },
+  modeLabelActive: {
+    color: Colors.ink,
+    fontWeight: "700",
+  },
+  content: { paddingHorizontal: 18, paddingBottom: 32, gap: 14 },
+  dropzone: {
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: Colors.borderStrong,
+    borderRadius: 18,
+    backgroundColor: Colors.bg,
+    paddingVertical: 46,
+    paddingHorizontal: 24,
+    alignItems: "center",
+    gap: 10,
+  },
+  dropIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: Colors.primarySoft,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  dropTitle: {
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: "700",
+    color: Colors.ink,
+  },
+  dropSub: {
+    fontSize: 13,
+    color: Colors.inkSecondary,
+    textAlign: "center",
+    lineHeight: 19,
+  },
+  quotaPill: {
+    marginTop: 6,
     backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    ...CardShadow,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
-  modeTileActive: {
-    backgroundColor: Colors.ink,
-    borderColor: Colors.ink,
+  quotaText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: Colors.inkSecondary,
   },
-  modeLabel: { fontSize: 14, fontWeight: "700", color: Colors.ink },
-  modeLabelActive: { color: Colors.white },
+  scanFooter: {
+    flexDirection: "row",
+    gap: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSoft,
+    backgroundColor: Colors.surface,
+  },
+  uploadBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+  },
+  uploadBtnText: { fontSize: 14, fontWeight: "700", color: Colors.ink },
+  cameraBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: Colors.primary,
+  },
+  cameraBtnText: { fontSize: 14, fontWeight: "700", color: Colors.white },
   sharedPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
     alignSelf: "flex-start",
-    backgroundColor: Colors.herbSoft,
+    backgroundColor: Colors.primarySoft,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
   },
-  sharedPillText: { fontSize: 12, fontWeight: "700", color: Colors.herb },
+  sharedPillText: { fontSize: 12, fontWeight: "700", color: Colors.primary },
   card: {
-    backgroundColor: Colors.surface,
-    borderRadius: 20,
+    backgroundColor: Colors.bg,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    padding: 18,
+    padding: 16,
     gap: 12,
-    ...CardShadow,
   },
   hint: { fontSize: 13, color: Colors.inkSecondary, lineHeight: 19 },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  label: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary },
-  linkText: { fontSize: 13, fontWeight: "700", color: Colors.terracotta },
-  mutedLink: { fontSize: 13, fontWeight: "600", color: Colors.inkMuted },
+  label: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary, marginTop: 2 },
   input: {
-    backgroundColor: Colors.parchment,
+    backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.borderStrong,
-    borderRadius: 12,
+    borderRadius: 11,
     paddingHorizontal: 13,
     paddingVertical: 11,
-    fontSize: 15,
+    fontSize: 14,
     color: Colors.ink,
   },
-  multiline: { minHeight: 130 },
-  voiceBox: {
-    alignItems: "center",
-    paddingVertical: 20,
-    gap: 12,
-  },
+  multiline: { minHeight: 110 },
+  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  linkText: { fontSize: 13, fontWeight: "700", color: Colors.primary },
+  mutedLink: { fontSize: 13, fontWeight: "600", color: Colors.inkMuted },
+  previewImg: { width: "100%", height: 210, borderRadius: 14 },
+  voiceBox: { alignItems: "center", gap: 12, paddingVertical: 16 },
   micBtn: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
+    width: 74,
+    height: 74,
+    borderRadius: 37,
     alignItems: "center",
     justifyContent: "center",
     ...CardShadow,
   },
-  micBtnIdle: { backgroundColor: Colors.terracotta },
+  micBtnIdle: { backgroundColor: Colors.primary },
   micBtnRecording: { backgroundColor: Colors.crimson },
-  voiceTitle: { fontFamily: Fonts.serif, fontSize: 18, fontWeight: "700", color: Colors.ink },
-  photoActionBtn: {
-    flex: 1,
+  voiceTitle: { fontSize: 15, fontWeight: "700", color: Colors.ink },
+  coverPicker: {
+    borderRadius: 14,
+    overflow: "hidden",
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.surface,
+  },
+  coverPreview: { width: "100%", height: 140 },
+  coverPickerInner: {
+    height: 68,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: Colors.parchment,
-    borderWidth: 1,
-    borderColor: Colors.borderStrong,
-    borderRadius: 12,
-    paddingVertical: 13,
   },
-  photoActionText: { fontSize: 14, fontWeight: "700", color: Colors.ink },
-  previewImg: {
-    width: "100%",
-    height: 210,
-    borderRadius: 14,
-  },
-  photoPlaceholder: {
-    height: 135,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: Colors.borderStrong,
-    backgroundColor: Colors.parchment,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  placeholderText: { fontSize: 13, color: Colors.inkMuted },
-  coverPicker: {
-    height: 120,
-    borderRadius: 14,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: Colors.borderStrong,
-    backgroundColor: Colors.parchment,
-  },
-  coverPreview: { width: "100%", height: "100%" },
-  coverPickerInner: { flex: 1, alignItems: "center", justifyContent: "center", gap: 6 },
-  coverPickerText: { fontSize: 13, fontWeight: "700", color: Colors.inkSecondary },
-  chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  coverPickerText: { fontSize: 13, fontWeight: "700", color: Colors.primary },
+  chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   ingChip: {
-    backgroundColor: Colors.parchment,
-    borderWidth: 1,
-    borderColor: Colors.borderSoft,
-    borderRadius: 999,
+    backgroundColor: Colors.primarySoft,
     paddingHorizontal: 11,
     paddingVertical: 6,
+    borderRadius: 999,
   },
-  ingChipText: { fontSize: 12, fontWeight: "600", color: Colors.ink },
+  ingChipText: { fontSize: 12, fontWeight: "700", color: Colors.primary },
   ingRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    backgroundColor: Colors.parchment,
+    gap: 8,
+    backgroundColor: Colors.surface,
     padding: 8,
     borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
   },
   ingName: { flex: 1, fontSize: 13, fontWeight: "600", color: Colors.ink },
   smallInput: {
-    width: 60,
-    backgroundColor: Colors.surface,
+    width: 56,
+    backgroundColor: Colors.bg,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
     borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-    fontFamily: Fonts.mono,
-    fontSize: 13,
+    paddingVertical: 5,
     textAlign: "center",
+    fontFamily: Fonts.mono,
+    fontSize: 12,
     color: Colors.ink,
   },
   macroPreview: {
-    backgroundColor: Colors.herbSoft,
-    padding: 12,
-    borderRadius: 12,
+    backgroundColor: Colors.primarySoft,
+    borderRadius: 11,
+    padding: 11,
     alignItems: "center",
   },
-  macroPreviewText: { fontFamily: Fonts.mono, fontSize: 13, fontWeight: "700", color: Colors.herb },
+  macroPreviewText: { fontFamily: Fonts.mono, fontSize: 12.5, fontWeight: "700", color: Colors.primary },
+  primaryBtn: {
+    backgroundColor: Colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 2,
+  },
+  disabled: { opacity: 0.45 },
+  primaryBtnText: { color: Colors.white, fontSize: 15, fontWeight: "700" },
+  errorBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.crimsonSoft,
+    borderRadius: 11,
+    padding: 12,
+  },
+  errorText: { flex: 1, color: Colors.crimson, fontSize: 13, fontWeight: "600" },
   statusBox: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    backgroundColor: Colors.herbSoft,
+    backgroundColor: Colors.primarySoft,
+    borderRadius: 11,
     padding: 12,
-    borderRadius: 12,
   },
-  statusText: { fontSize: 13, color: Colors.herb, fontWeight: "600" },
-  errorBox: {
-    backgroundColor: Colors.crimsonSoft,
-    padding: 12,
-    borderRadius: 12,
-    gap: 6,
-  },
-  errorText: { color: Colors.crimson, fontSize: 13, lineHeight: 18 },
-  errorLink: { color: Colors.terracotta, fontSize: 13, fontWeight: "700" },
-  submitBtn: {
-    marginTop: 4,
-    backgroundColor: Colors.terracotta,
-    paddingVertical: 14,
-    borderRadius: 14,
-    alignItems: "center",
-  },
-  submitText: { color: Colors.white, fontWeight: "700", fontSize: 15 },
-  disabled: { opacity: 0.55 },
+  statusText: { color: Colors.primary, fontSize: 13, fontWeight: "600" },
 });

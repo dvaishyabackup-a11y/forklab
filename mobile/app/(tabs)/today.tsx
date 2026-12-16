@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, getAuthToken } from "@/lib/api";
@@ -26,6 +27,16 @@ const QUICK_PRESETS = [
 
 const SLOTS = ["breakfast", "lunch", "dinner", "snack"] as const;
 
+function formatTodayLabel(dateStr?: string): string {
+  const d = dateStr ? new Date(`${dateStr}T12:00:00`) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export default function TodayMacrosScreen() {
   const router = useRouter();
   const [summary, setSummary] = useState<DailySummary | null>(null);
@@ -33,7 +44,7 @@ export default function TodayMacrosScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState("");
 
-  // Clean Custom Food Modal state
+  // Custom Food Modal state
   const [customOpen, setCustomOpen] = useState(false);
   const [qLabel, setQLabel] = useState("");
   const [qSlot, setQSlot] = useState<(typeof SLOTS)[number]>("snack");
@@ -132,19 +143,19 @@ export default function TodayMacrosScreen() {
 
   if (loading && !summary) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={Colors.terracotta} />
-      </View>
+      <SafeAreaView style={styles.center} edges={["top"]}>
+        <ActivityIndicator size="large" color={Colors.primary} />
+      </SafeAreaView>
     );
   }
 
   if (!summary) {
     return (
-      <View style={styles.center}>
+      <SafeAreaView style={styles.center} edges={["top"]}>
         <Text style={{ color: Colors.inkSecondary, textAlign: "center" }}>
           Could not load today&apos;s macros.
         </Text>
-      </View>
+      </SafeAreaView>
     );
   }
 
@@ -159,45 +170,49 @@ export default function TodayMacrosScreen() {
   );
 
   return (
-    <View style={styles.screen}>
+    <SafeAreaView style={styles.screen} edges={["top"]}>
       <ScrollView
         contentContainerStyle={styles.content}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => load(true)}
-            tintColor={Colors.terracotta}
+            tintColor={Colors.primary}
           />
         }
       >
+        {/* Stitch Top Header: Today + Date */}
+        <View style={styles.topHeader}>
+          <Text style={styles.pageTitle}>Today</Text>
+          <Text style={styles.dateText}>{formatTodayLabel(summary.date)}</Text>
+        </View>
+
         {toast ? (
           <View style={styles.toast}>
-            <Ionicons name="checkmark-circle" size={16} color={Colors.herb} />
+            <Ionicons name="checkmark-circle" size={16} color={Colors.primary} />
             <Text style={styles.toastText}>{toast}</Text>
           </View>
         ) : null}
 
-        {/* Hero Daily Allowance Card */}
+        {/* Stitch Daily Summary Hero Card */}
         <View style={styles.heroCard}>
           <View style={styles.rowBetween}>
-            <View>
-              <Text style={styles.heroLabel}>REMAINING TODAY</Text>
-              <Text style={styles.heroNumber}>
-                {Math.round(summary.remaining.kcal)}{" "}
-                <Text style={styles.heroUnit}>kcal</Text>
-              </Text>
-            </View>
-            <View style={styles.eatenBadge}>
-              <Text style={styles.eatenVal}>{Math.round(summary.consumed.kcal)}</Text>
-              <Text style={styles.eatenLbl}>of {Math.round(summary.targets.daily_kcal_target)}</Text>
-            </View>
+            <Text style={styles.heroLabel}>Remaining Today</Text>
+            <Text style={styles.eatenText}>
+              {Math.round(summary.consumed.kcal).toLocaleString()} /{" "}
+              {Math.round(summary.targets.daily_kcal_target).toLocaleString()}
+            </Text>
           </View>
+
+          <Text style={styles.heroNumber}>
+            {Math.round(summary.remaining.kcal).toLocaleString()} kcal
+          </Text>
 
           <View style={styles.bigTrack}>
             <View
               style={[
                 styles.bigFill,
-                { width: `${kcalPct}%`, backgroundColor: Colors.terracotta },
+                { width: `${kcalPct}%`, backgroundColor: Colors.primary },
               ]}
             />
           </View>
@@ -208,19 +223,19 @@ export default function TodayMacrosScreen() {
                 name: "Protein",
                 cur: summary.consumed.protein_g,
                 target: summary.targets.protein_target_g,
-                color: Colors.herb,
+                color: Colors.proteinBar,
               },
               {
                 name: "Carbs",
                 cur: summary.consumed.carbs_g,
                 target: summary.targets.carbs_target_g,
-                color: Colors.saffron,
+                color: Colors.carbsBar,
               },
               {
                 name: "Fat",
                 cur: summary.consumed.fat_g,
                 target: summary.targets.fat_target_g,
-                color: "#7A6A5C",
+                color: Colors.fatBar,
               },
             ].map((m) => {
               const pct = m.target > 0 ? Math.min(100, (m.cur / m.target) * 100) : 0;
@@ -228,11 +243,15 @@ export default function TodayMacrosScreen() {
                 <View key={m.name} style={styles.macroCol}>
                   <Text style={styles.macroName}>{m.name}</Text>
                   <Text style={styles.macroStat}>
-                    {Math.round(m.cur)}
-                    <Text style={styles.macroTarget}> / {Math.round(m.target)}g</Text>
+                    {Math.round(m.cur)}/{Math.round(m.target)}g
                   </Text>
                   <View style={styles.smallTrack}>
-                    <View style={[styles.smallFill, { width: `${pct}%`, backgroundColor: m.color }]} />
+                    <View
+                      style={[
+                        styles.smallFill,
+                        { width: `${pct}%`, backgroundColor: m.color },
+                      ]}
+                    />
                   </View>
                 </View>
               );
@@ -240,45 +259,53 @@ export default function TodayMacrosScreen() {
           </View>
         </View>
 
-        {/* 1-Tap Quick Add */}
+        {/* Stitch Quick Add Chips */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Quick Add</Text>
           <Pressable style={styles.customBtn} onPress={() => setCustomOpen(true)}>
-            <Ionicons name="add" size={16} color={Colors.terracotta} />
+            <Ionicons name="add" size={15} color={Colors.primary} />
             <Text style={styles.customBtnText}>Custom Food</Text>
           </Pressable>
         </View>
 
-        <View style={styles.presetGrid}>
+        <View style={styles.chipGrid}>
           {QUICK_PRESETS.map((p) => (
             <Pressable
               key={p.label}
-              style={({ pressed }) => [styles.presetCard, pressed && { opacity: 0.85 }]}
+              style={({ pressed }) => [styles.quickChip, pressed && { opacity: 0.85 }]}
               onPress={() => handlePreset(p)}
             >
-              <Text style={styles.presetTitle}>{p.label}</Text>
-              <Text style={styles.presetSub}>{p.sub}</Text>
+              <Text style={styles.quickChipText}>{p.label}</Text>
             </Pressable>
           ))}
         </View>
 
-        {/* Logged Meals Today */}
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Logged Today ({summary.meals.length})</Text>
+        {/* Stitch Logged Meals */}
+        <View style={{ gap: 10 }}>
+          <Text style={styles.sectionTitle}>Logged Meals</Text>
           {summary.meals.length === 0 ? (
-            <Text style={styles.emptyText}>No meals logged yet today.</Text>
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>No meals logged yet today.</Text>
+            </View>
           ) : (
             summary.meals.map((m) => (
-              <View key={m.id} style={styles.mealRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.mealTitle}>{m.label}</Text>
-                  <Text style={styles.mealMeta}>
-                    {m.meal_slot.charAt(0).toUpperCase() + m.meal_slot.slice(1)} · {m.servings} srv
+              <View key={m.id} style={styles.mealCard}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <View style={styles.mealMetaRow}>
+                    <View style={styles.slotBadge}>
+                      <Text style={styles.slotBadgeText}>
+                        {m.meal_slot.charAt(0).toUpperCase() + m.meal_slot.slice(1)}
+                      </Text>
+                    </View>
+                    <Text style={styles.mealServings}>{m.servings} srv</Text>
+                  </View>
+                  <Text style={styles.mealTitle} numberOfLines={1}>
+                    {m.label}
                   </Text>
-                </View>
-                <View style={{ alignItems: "flex-end", marginRight: 12 }}>
-                  <Text style={styles.mealKcal}>{Math.round(m.snapshot_macros.kcal)} kcal</Text>
-                  <Text style={styles.mealProt}>{Math.round(m.snapshot_macros.protein_g)}g protein</Text>
+                  <Text style={styles.mealMacros}>
+                    {Math.round(m.snapshot_macros.kcal)} kcal ·{" "}
+                    {Math.round(m.snapshot_macros.protein_g)}g P
+                  </Text>
                 </View>
                 <Pressable onPress={() => handleDelete(m.id)} hitSlop={10}>
                   <Ionicons name="trash-outline" size={18} color={Colors.inkMuted} />
@@ -288,8 +315,8 @@ export default function TodayMacrosScreen() {
           )}
         </View>
 
-        {/* 7-Day Consistency */}
-        <View style={styles.card}>
+        {/* Compact 7-Day Consistency */}
+        <View style={styles.trendCard}>
           <Text style={styles.sectionTitle}>Last 7 Days</Text>
           <View style={styles.trendRow}>
             {summary.trend_7d.map((pt) => {
@@ -304,7 +331,7 @@ export default function TodayMacrosScreen() {
                         styles.trendBar,
                         {
                           height: `${Math.max(pct, pt.kcal > 0 ? 8 : 0)}%`,
-                          backgroundColor: isToday ? Colors.herb : Colors.terracotta,
+                          backgroundColor: isToday ? Colors.primary : "#B7CEBF",
                         },
                       ]}
                     />
@@ -320,7 +347,12 @@ export default function TodayMacrosScreen() {
       </ScrollView>
 
       {/* Clean Custom Food Bottom Sheet Modal */}
-      <Modal visible={customOpen} transparent animationType="slide" onRequestClose={() => setCustomOpen(false)}>
+      <Modal
+        visible={customOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCustomOpen(false)}
+      >
         <Pressable style={styles.modalBackdrop} onPress={() => setCustomOpen(false)}>
           <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
             <View style={styles.rowBetween}>
@@ -354,124 +386,178 @@ export default function TodayMacrosScreen() {
               ))}
             </View>
 
-            <View style={styles.numGrid}>
-              <View style={styles.numField}>
+            <View style={styles.macroInputs}>
+              <View style={styles.macroField}>
                 <Text style={styles.fieldLabel}>Calories</Text>
-                <TextInput style={styles.input} keyboardType="numeric" value={qKcal} onChangeText={setQKcal} />
+                <TextInput
+                  style={styles.input}
+                  keyboardType="numeric"
+                  value={qKcal}
+                  onChangeText={setQKcal}
+                />
               </View>
-              <View style={styles.numField}>
+              <View style={styles.macroField}>
                 <Text style={styles.fieldLabel}>Protein (g)</Text>
-                <TextInput style={styles.input} keyboardType="numeric" value={qProtein} onChangeText={setQProtein} />
+                <TextInput
+                  style={styles.input}
+                  keyboardType="numeric"
+                  value={qProtein}
+                  onChangeText={setQProtein}
+                />
               </View>
-              <View style={styles.numField}>
+              <View style={styles.macroField}>
                 <Text style={styles.fieldLabel}>Carbs (g)</Text>
-                <TextInput style={styles.input} keyboardType="numeric" value={qCarbs} onChangeText={setQCarbs} />
+                <TextInput
+                  style={styles.input}
+                  keyboardType="numeric"
+                  value={qCarbs}
+                  onChangeText={setQCarbs}
+                />
               </View>
-              <View style={styles.numField}>
+              <View style={styles.macroField}>
                 <Text style={styles.fieldLabel}>Fat (g)</Text>
-                <TextInput style={styles.input} keyboardType="numeric" value={qFat} onChangeText={setQFat} />
+                <TextInput
+                  style={styles.input}
+                  keyboardType="numeric"
+                  value={qFat}
+                  onChangeText={setQFat}
+                />
               </View>
             </View>
 
             <Pressable style={styles.primaryBtn} onPress={handleQuickAdd}>
-              <Text style={styles.primaryBtnText}>Save to Today</Text>
+              <Text style={styles.primaryBtnText}>Add to Today</Text>
             </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: Colors.parchment },
-  content: { padding: 16, gap: 16, paddingBottom: 36 },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  screen: { flex: 1, backgroundColor: Colors.bg },
+  content: { paddingHorizontal: 18, paddingTop: 10, gap: 16, paddingBottom: 38 },
+  center: { flex: 1, backgroundColor: Colors.bg, alignItems: "center", justifyContent: "center", padding: 24 },
+  topHeader: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+  },
+  pageTitle: {
+    fontFamily: Fonts.sans,
+    fontSize: 24,
+    fontWeight: "800",
+    color: Colors.ink,
+    letterSpacing: -0.4,
+  },
+  dateText: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: Colors.inkSecondary,
+  },
   toast: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: Colors.herbSoft,
+    backgroundColor: Colors.primarySoft,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 12,
   },
-  toastText: { fontSize: 13, fontWeight: "700", color: Colors.herb },
+  toastText: { fontSize: 13, fontWeight: "700", color: Colors.primary },
   heroCard: {
     backgroundColor: Colors.surface,
-    borderRadius: 20,
-    padding: 20,
-    gap: 12,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
+    padding: 18,
+    gap: 12,
     ...CardShadow,
   },
   rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  heroLabel: { fontSize: 11, fontWeight: "700", letterSpacing: 0.8, color: Colors.inkMuted },
-  heroNumber: { fontFamily: Fonts.serif, fontSize: 34, fontWeight: "700", color: Colors.ink, marginTop: 2 },
-  heroUnit: { fontSize: 16, fontWeight: "500", color: Colors.inkSecondary },
-  eatenBadge: {
+  heroLabel: { fontSize: 12.5, fontWeight: "600", color: Colors.inkSecondary },
+  eatenText: { fontFamily: Fonts.mono, fontSize: 12, fontWeight: "600", color: Colors.inkSecondary },
+  heroNumber: {
+    fontFamily: Fonts.sans,
+    fontSize: 30,
+    fontWeight: "800",
+    color: Colors.ink,
+    letterSpacing: -0.6,
+  },
+  bigTrack: {
+    height: 7,
+    borderRadius: 999,
     backgroundColor: Colors.subtle,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    alignItems: "flex-end",
+    overflow: "hidden",
   },
-  eatenVal: { fontFamily: Fonts.mono, fontSize: 15, fontWeight: "700", color: Colors.ink },
-  eatenLbl: { fontSize: 11, fontWeight: "600", color: Colors.inkMuted },
-  bigTrack: { height: 12, borderRadius: 999, backgroundColor: Colors.subtle, overflow: "hidden" },
   bigFill: { height: "100%", borderRadius: 999 },
-  macroGrid: { flexDirection: "row", gap: 12, marginTop: 4 },
+  macroGrid: { flexDirection: "row", gap: 14, marginTop: 4 },
   macroCol: { flex: 1, gap: 4 },
-  macroName: { fontSize: 12, fontWeight: "600", color: Colors.inkSecondary },
-  macroStat: { fontFamily: Fonts.mono, fontSize: 14, fontWeight: "700", color: Colors.ink },
-  macroTarget: { fontSize: 11, fontWeight: "500", color: Colors.inkMuted },
-  smallTrack: { height: 7, borderRadius: 999, backgroundColor: Colors.subtle, overflow: "hidden" },
+  macroName: { fontSize: 11.5, fontWeight: "600", color: Colors.inkSecondary },
+  macroStat: { fontFamily: Fonts.mono, fontSize: 12, fontWeight: "700", color: Colors.ink },
+  smallTrack: { height: 5, borderRadius: 999, backgroundColor: Colors.subtle, overflow: "hidden", marginTop: 2 },
   smallFill: { height: "100%", borderRadius: 999 },
-  sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  sectionTitle: { fontFamily: Fonts.serif, fontSize: 19, fontWeight: "700", color: Colors.ink },
-  customBtn: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4 },
-  customBtnText: { fontSize: 14, fontWeight: "700", color: Colors.terracotta },
-  presetGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  presetCard: {
-    width: "48%",
+  sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 2 },
+  sectionTitle: { fontFamily: Fonts.sans, fontSize: 16, fontWeight: "700", color: Colors.ink },
+  customBtn: { flexDirection: "row", alignItems: "center", gap: 3 },
+  customBtnText: { fontSize: 13, fontWeight: "700", color: Colors.primary },
+  chipGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  quickChip: {
     backgroundColor: Colors.surface,
-    borderRadius: 14,
-    padding: 14,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
-    gap: 3,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     ...CardShadow,
   },
-  presetTitle: { fontSize: 14, fontWeight: "700", color: Colors.ink },
-  presetSub: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.inkMuted },
-  card: {
+  quickChipText: { fontSize: 12.5, fontWeight: "600", color: Colors.ink },
+  emptyCard: {
     backgroundColor: Colors.surface,
-    borderRadius: 18,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
     padding: 18,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: Colors.borderSoft,
-    ...CardShadow,
   },
-  emptyText: { fontSize: 14, color: Colors.inkSecondary },
-  mealRow: {
+  emptyText: { fontSize: 13, color: Colors.inkMuted },
+  mealCard: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.borderSoft,
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+    padding: 14,
+    gap: 12,
+    ...CardShadow,
   },
+  mealMetaRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  slotBadge: {
+    backgroundColor: Colors.subtle,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  slotBadgeText: { fontSize: 11, fontWeight: "700", color: Colors.inkSecondary },
+  mealServings: { fontFamily: Fonts.mono, fontSize: 11.5, color: Colors.inkMuted },
   mealTitle: { fontSize: 15, fontWeight: "700", color: Colors.ink },
-  mealMeta: { fontSize: 12, color: Colors.inkMuted, marginTop: 2 },
-  mealKcal: { fontFamily: Fonts.mono, fontSize: 13, fontWeight: "700", color: Colors.ink },
-  mealProt: { fontSize: 12, fontWeight: "600", color: Colors.herb },
-  trendRow: { flexDirection: "row", justifyContent: "space-between", height: 126, alignItems: "flex-end" },
+  mealMacros: { fontSize: 12.5, color: Colors.inkSecondary, fontWeight: "500" },
+  trendCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+    padding: 16,
+    gap: 12,
+    ...CardShadow,
+  },
+  trendRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", height: 112, gap: 6 },
   trendCol: { flex: 1, alignItems: "center", gap: 4 },
-  trendNum: { fontFamily: Fonts.mono, fontSize: 10, color: Colors.inkMuted },
+  trendNum: { fontFamily: Fonts.mono, fontSize: 9, color: Colors.inkMuted, height: 12 },
   trendTrack: {
-    width: 24,
-    height: 82,
+    width: "70%",
+    height: 76,
     backgroundColor: Colors.subtle,
     borderRadius: 7,
     justifyContent: "flex-end",
@@ -479,29 +565,24 @@ const styles = StyleSheet.create({
   },
   trendBar: { width: "100%", borderRadius: 7 },
   trendDay: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.inkMuted },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(26, 22, 20, 0.45)",
-    justifyContent: "flex-end",
-  },
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(22, 30, 26, 0.45)", justifyContent: "flex-end" },
   sheet: {
     backgroundColor: Colors.surface,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 20,
-    paddingBottom: 32,
-    gap: 10,
+    gap: 12,
   },
-  sheetTitle: { fontFamily: Fonts.serif, fontSize: 20, fontWeight: "700", color: Colors.ink },
-  fieldLabel: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary, marginTop: 4 },
+  sheetTitle: { fontFamily: Fonts.sans, fontSize: 19, fontWeight: "800", color: Colors.ink },
+  fieldLabel: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary },
   input: {
-    backgroundColor: Colors.parchment,
+    backgroundColor: Colors.bg,
     borderWidth: 1,
     borderColor: Colors.borderStrong,
-    borderRadius: 12,
+    borderRadius: 11,
     paddingHorizontal: 13,
-    paddingVertical: 11,
-    fontSize: 15,
+    paddingVertical: 10,
+    fontSize: 14,
     color: Colors.ink,
   },
   slotRow: { flexDirection: "row", gap: 8 },
@@ -512,16 +593,16 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.subtle,
     alignItems: "center",
   },
-  slotPillActive: { backgroundColor: Colors.ink },
+  slotPillActive: { backgroundColor: Colors.primary },
   slotText: { fontSize: 12, fontWeight: "700", color: Colors.inkSecondary },
-  numGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  numField: { width: "47%" },
+  macroInputs: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  macroField: { width: "47.5%", gap: 4 },
   primaryBtn: {
-    marginTop: 8,
-    backgroundColor: Colors.terracotta,
+    backgroundColor: Colors.primary,
+    borderRadius: 12,
     paddingVertical: 14,
-    borderRadius: 14,
     alignItems: "center",
+    marginTop: 4,
   },
-  primaryBtnText: { color: Colors.white, fontWeight: "700", fontSize: 15 },
+  primaryBtnText: { color: Colors.white, fontSize: 15, fontWeight: "700" },
 });
