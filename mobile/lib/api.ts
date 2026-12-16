@@ -14,6 +14,7 @@ import type {
   RecipeStep,
   RecipeSummary,
   RecipeVersion,
+  TweakProposal,
   UserTargets,
   VersionDiff,
   VersionIngredient,
@@ -215,5 +216,12 @@ export const api = {
 
   getImportJob(jobId: string) {
     return request<ImportJob>(`/api/v1/imports/${jobId}`);
+  },
+
+  suggestTweaks(versionId: string, goal: "balanced" | "higher_protein" | "lower_calorie" = "balanced") {
+    return request<TweakProposal>(`/api/v1/versions/${versionId}/suggest-tweaks`, {
+      method: "POST",
+      body: JSON.stringify({ goal }),
+    });
   },
 };

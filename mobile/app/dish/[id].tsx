@@ -21,6 +21,7 @@ import type {
   VersionDiff,
 } from "@/lib/types";
 import { Colors, Fonts } from "@/constants/theme";
+import { HealthierTweaksPanel } from "@/components/HealthierTweaksPanel";
 
 export default function DishLabScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -33,7 +34,7 @@ export default function DishLabScreen() {
   const [activeVersion, setActiveVersion] = useState<RecipeVersion | null>(null);
   const [scaleServings, setScaleServings] = useState(2);
   const [cookLogs, setCookLogs] = useState<CookLog[]>([]);
-  const [tab, setTab] = useState<"recipe" | "commit" | "diff">("recipe");
+  const [tab, setTab] = useState<"recipe" | "healthier" | "commit" | "diff">("recipe");
   const [error, setError] = useState("");
 
   // Fork branch inline input
@@ -399,13 +400,14 @@ export default function DishLabScreen() {
       <View style={styles.segmentRow}>
         {[
           { key: "recipe", label: "Recipe" },
-          { key: "commit", label: "Tweak & Commit" },
-          { key: "diff", label: `Git Diff (${versions.length})` },
+          { key: "healthier", label: "Healthier" },
+          { key: "commit", label: "Commit" },
+          { key: "diff", label: `Diff (${versions.length})` },
         ].map((t) => (
           <Pressable
             key={t.key}
             style={[styles.segmentBtn, tab === t.key && styles.segmentActive]}
-            onPress={() => setTab(t.key as "recipe" | "commit" | "diff")}
+            onPress={() => setTab(t.key as "recipe" | "healthier" | "commit" | "diff")}
           >
             <Text style={[styles.segmentText, tab === t.key && styles.segmentTextActive]}>
               {t.label}
@@ -413,6 +415,31 @@ export default function DishLabScreen() {
           </Pressable>
         ))}
       </View>
+
+      {/* TAB: HEALTHIER SWAPS */}
+      {tab === "healthier" ? (
+        <HealthierTweaksPanel
+          dishId={dish.id}
+          version={activeVersion}
+          existingBranches={dish.branches || []}
+          onSavedNewVersion={async (branchId, newVersionId) => {
+            const prevId = selectedVersionId;
+            await loadDish();
+            setSelectedBranchId(branchId);
+            setDiffFromId(prevId);
+            setDiffToId(newVersionId);
+            setSelectedVersionId(newVersionId);
+            setTab("diff");
+            Alert.alert("Healthier Branch Saved", "Comparing your original vs. healthier branch!");
+          }}
+          onCustomizeInEditor={(ingredients, steps, msg) => {
+            setEditItems(ingredients);
+            setEditSteps(steps.map((s) => `${s.order}. ${s.instruction}`).join("\n"));
+            setCommitMsg(msg);
+            setTab("commit");
+          }}
+        />
+      ) : null}
 
       {/* TAB 1: RECIPE + SERVING SCALER + TASTING NOTES */}
       {tab === "recipe" ? (

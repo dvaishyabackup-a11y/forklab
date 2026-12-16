@@ -157,7 +157,7 @@ func TestHealthAndPreviewEndpoints(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := NewServer(repo, nil, func(context.Context) error { return nil }, logger)
+	srv := NewServer(repo, nil, func(context.Context) error { return nil }, "", logger)
 
 	// 1. Health check
 	rec := httptest.NewRecorder()

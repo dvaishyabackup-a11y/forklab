@@ -13,6 +13,7 @@ import type {
   RecipeVersion,
   VersionDiff,
 } from "@/lib/types";
+import { HealthierTweaksPanel } from "@/components/HealthierTweaksPanel";
 
 export default function DishLabPage() {
   const params = useParams<{ id: string }>();
@@ -25,7 +26,7 @@ export default function DishLabPage() {
   const [activeVersion, setActiveVersion] = useState<RecipeVersion | null>(null);
   const [scaleServings, setScaleServings] = useState<number>(2);
   const [cookLogs, setCookLogs] = useState<CookLog[]>([]);
-  const [tab, setTab] = useState<"recipe" | "commit" | "diff">("recipe");
+  const [tab, setTab] = useState<"recipe" | "healthier" | "commit" | "diff">("recipe");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -480,6 +481,14 @@ export default function DishLabPage() {
         </button>
         <button
           type="button"
+          id="tab-healthier"
+          className={`tab-btn ${tab === "healthier" ? "active" : ""}`}
+          onClick={() => setTab("healthier")}
+        >
+          Healthier Swaps
+        </button>
+        <button
+          type="button"
           id="tab-commit"
           className={`tab-btn ${tab === "commit" ? "active" : ""}`}
           onClick={() => setTab("commit")}
@@ -495,6 +504,31 @@ export default function DishLabPage() {
           Git Diff ({versions.length} {versions.length === 1 ? "commit" : "commits"})
         </button>
       </div>
+
+      {/* TAB: HEALTHIER SWAPS */}
+      {tab === "healthier" && activeVersion && (
+        <HealthierTweaksPanel
+          dishId={dish.id}
+          version={activeVersion}
+          existingBranches={dish.branches || []}
+          onSavedNewVersion={async (branchId, newVersionId) => {
+            const prevId = selectedVersionId;
+            await loadDish();
+            setSelectedBranchId(branchId);
+            setDiffFromId(prevId);
+            setDiffToId(newVersionId);
+            setSelectedVersionId(newVersionId);
+            setNotice("Saved selected healthier tweaks to a new branch — inspect the Git Diff below!");
+            setTab("diff");
+          }}
+          onCustomizeInEditor={(ingredients, steps, msg) => {
+            setEditItems(ingredients);
+            setEditSteps(steps.map((s) => `${s.order}. ${s.instruction}`).join("\n"));
+            setEditCommitMsg(msg);
+            setTab("commit");
+          }}
+        />
+      )}
 
       {/* TAB 1: RECIPE VIEW + SERVING SCALER + POST-COOK TASTING LOG */}
       {tab === "recipe" && activeVersion && (

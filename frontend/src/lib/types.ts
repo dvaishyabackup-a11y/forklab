@@ -203,3 +203,43 @@ export interface ImportJob {
   error_message?: string;
   created_at: string;
 }
+
+export interface ReplacementItem {
+  ingredient_id?: string | null;
+  display_name: string;
+  quantity: number;
+  unit: string;
+  resolved_grams: number;
+}
+
+export interface SwapOption {
+  id: string;
+  label: string;
+  reason: string;
+  technique_tip: string;
+  replacements: ReplacementItem[];
+  delta_kcal_per_serving: number;
+  delta_protein_per_serving: number;
+  delta_carbs_per_serving: number;
+  delta_fat_per_serving: number;
+  delta_cost_per_serving_inr: number;
+}
+
+export interface IngredientSuggestion {
+  source_sort_order: number;
+  original_display_name: string;
+  original_quantity: number;
+  original_unit: string;
+  original_grams: number;
+  options: SwapOption[];
+}
+
+export interface TweakProposal {
+  version_id: string;
+  version_label: string;
+  goal: "balanced" | "higher_protein" | "lower_calorie";
+  source: "gemini" | "culinary_engine";
+  suggested_branch_name: string;
+  suggestions: IngredientSuggestion[];
+}
+

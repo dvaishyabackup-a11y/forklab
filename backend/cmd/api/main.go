@@ -71,7 +71,7 @@ func main() {
 		}
 	}
 
-	apiServer := httpapi.NewServer(repo, worker, redisPing, logger)
+	apiServer := httpapi.NewServer(repo, worker, redisPing, cfg.GeminiAPIKey, logger)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,

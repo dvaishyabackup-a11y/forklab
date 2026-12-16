@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/forklab/backend/internal/advisor"
 	"github.com/forklab/backend/internal/domain"
 	"github.com/forklab/backend/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -53,19 +54,21 @@ type JobEnqueuer interface {
 }
 
 type Server struct {
-	repo      Repository
-	enqueuer  JobEnqueuer
-	redisPing func(ctx context.Context) error
-	logger    *slog.Logger
-	router    chi.Router
+	repo         Repository
+	enqueuer     JobEnqueuer
+	redisPing    func(ctx context.Context) error
+	geminiAPIKey string
+	logger       *slog.Logger
+	router       chi.Router
 }
 
-func NewServer(repo Repository, enqueuer JobEnqueuer, redisPing func(ctx context.Context) error, logger *slog.Logger) *Server {
+func NewServer(repo Repository, enqueuer JobEnqueuer, redisPing func(ctx context.Context) error, geminiAPIKey string, logger *slog.Logger) *Server {
 	s := &Server{
-		repo:      repo,
-		enqueuer:  enqueuer,
-		redisPing: redisPing,
-		logger:    logger,
+		repo:         repo,
+		enqueuer:     enqueuer,
+		redisPing:    redisPing,
+		geminiAPIKey: geminiAPIKey,
+		logger:       logger,
 	}
 	s.router = s.routes()
 	return s
@@ -102,6 +105,7 @@ func (s *Server) routes() chi.Router {
 		r.Get("/versions/{versionID}", s.handleGetVersion)
 		r.Get("/versions/{versionID}/cook-logs", s.handleListCookLogs)
 		r.Post("/versions/{versionID}/cook-logs", s.handleCreateCookLog)
+		r.Post("/versions/{versionID}/suggest-tweaks", s.handleSuggestTweaks)
 
 		// Whole-day macro tracking & targets
 		r.Get("/user/targets", s.handleGetUserTargets)
@@ -415,6 +419,40 @@ func (s *Server) handleDiffVersions(w http.ResponseWriter, r *http.Request) {
 
 	diff := domain.DiffVersions(fromVer, toVer)
 	writeJSON(w, http.StatusOK, diff)
+}
+
+type suggestTweaksRequest struct {
+	Goal string `json:"goal"` // balanced | higher_protein | lower_calorie
+}
+
+func (s *Server) handleSuggestTweaks(w http.ResponseWriter, r *http.Request) {
+	versionID, err := uuid.Parse(chi.URLParam(r, "versionID"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid versionID"})
+		return
+	}
+
+	var req suggestTweaksRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	ver, err := s.repo.GetVersionWithIngredients(r.Context(), versionID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "version not found"})
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load version", err)
+		return
+	}
+
+	library, err := s.repo.SearchIngredients(r.Context(), "", 100)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load ingredient library", err)
+		return
+	}
+
+	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, s.geminiAPIKey)
+	writeJSON(w, http.StatusOK, proposal)
 }
 
 func (s *Server) handleListCookLogs(w http.ResponseWriter, r *http.Request) {
