@@ -1262,6 +1262,94 @@ ${caption}`;
     return job;
   },
 
+  async importFromImage(base64Data: string, mimeType: string, geminiApiKey: string, titleHint = "") {
+    if (!geminiApiKey.trim()) {
+      throw new Error(
+        "Add your free Gemini API key in Settings -> AI Chef Swaps first to scan recipe photos & screenshots."
+      );
+    }
+    const db = await loadDB();
+    const libNames = db.ingredients.map((i) => i.name).join(", ");
+    const prompt = `You are a culinary recipe OCR & nutrition extractor.
+Look carefully at this image (it may be an Instagram Reel screenshot, cookbook page, handwritten recipe, or ingredient list).
+Extract the dish title, estimated servings, EVERY ingredient with quantity and standard unit (g, ml, tbsp, tsp, cup, katori, piece, scoop, or "to taste"), and any visible steps.
+Prefer matching ingredient names to this canonical library where appropriate: ${libNames}
+${titleHint ? `User hint for dish name: ${titleHint}` : ""}
+
+Return ONLY valid JSON:
+{
+  "title": "Dish Name",
+  "description": "Short 1-line summary",
+  "servings": 2,
+  "ingredients": [{"display_name": "Paneer (Full Fat)", "quantity": 200, "unit": "g", "raw_text": "200g paneer"}],
+  "steps": [{"order": 1, "instruction": "Cooking step"}]
+}`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inlineData: {
+                    mimeType: mimeType || "image/jpeg",
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Gemini Vision error (${res.status}): ${errText.slice(0, 140) || "check your API key"}`);
+    }
+
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      throw new Error("Could not read a recipe from this image — try a clearer photo or screenshot.");
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      title?: string;
+      description?: string;
+      servings?: number;
+      ingredients?: IngredientInput[];
+      steps?: RecipeStep[];
+    };
+
+    const ingredients = Array.isArray(parsed.ingredients) ? parsed.ingredients : [];
+    if (ingredients.length === 0) {
+      throw new Error("No ingredients were detected in that image. Try cropping closer to the ingredient list.");
+    }
+
+    const steps: RecipeStep[] =
+      Array.isArray(parsed.steps) && parsed.steps.length > 0
+        ? parsed.steps
+        : [{ order: 1, instruction: "Scanned from photo — add your cooking steps after your first cook." }];
+
+    return this.createDish({
+      title: parsed.title?.trim() || titleHint.trim() || "Scanned Recipe",
+      description: parsed.description?.trim() || "Extracted from recipe photo / screenshot via Gemini Vision",
+      status: "to_try",
+      tags: ["photo-scan"],
+      servings: Number(parsed.servings) > 0 ? Number(parsed.servings) : 2,
+      commit_message: "Scanned from photo / screenshot",
+      steps,
+      ingredients,
+    });
+  },
+
   async suggestTweaks(
     versionId: string,
     goal: "balanced" | "higher_protein" | "lower_calorie" = "balanced",

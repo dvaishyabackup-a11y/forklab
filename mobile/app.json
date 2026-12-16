@@ -35,6 +35,13 @@
           "resizeMode": "contain",
           "backgroundColor": "#FAF6F0"
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow ForkLab to read recipe screenshots and photos from your gallery.",
+          "cameraPermission": "Allow ForkLab to photograph cookbook pages and ingredient lists."
+        }
       ]
     ],
     "experiments": {

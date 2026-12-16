@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,8 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import * as ImagePicker from "expo-image-picker";
+import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
 import type { Ingredient, IngredientInput, RecipeSummary } from "@/lib/types";
 import { Colors, Fonts } from "@/constants/theme";
@@ -29,10 +32,16 @@ Method:
 
 export default function ImportModalScreen() {
   const router = useRouter();
-  const [mode, setMode] = useState<"reel" | "manual">("reel");
+  const [mode, setMode] = useState<"photo" | "reel" | "manual">("photo");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+
+  // Photo / Screenshot scan state
+  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoBase64, setPhotoBase64] = useState<string | null>(null);
+  const [photoMime, setPhotoMime] = useState<string>("image/jpeg");
+  const [photoTitleHint, setPhotoTitleHint] = useState("");
 
   // Reel state
   const [reelUrl, setReelUrl] = useState("");
@@ -78,17 +87,74 @@ export default function ImportModalScreen() {
     return () => clearTimeout(t);
   }, [mode, servings, items]);
 
+  async function pickFromGallery() {
+    setError("");
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setError("Gallery permission is needed to pick a recipe screenshot or photo.");
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      base64: true,
+      quality: 0.7,
+    });
+    if (!result.canceled && result.assets[0]) {
+      const asset = result.assets[0];
+      setPhotoUri(asset.uri);
+      setPhotoBase64(asset.base64 || null);
+      setPhotoMime(asset.mimeType || "image/jpeg");
+    }
+  }
+
+  async function takePhoto() {
+    setError("");
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      setError("Camera permission is needed to snap a photo of a recipe.");
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      base64: true,
+      quality: 0.7,
+    });
+    if (!result.canceled && result.assets[0]) {
+      const asset = result.assets[0];
+      setPhotoUri(asset.uri);
+      setPhotoBase64(asset.base64 || null);
+      setPhotoMime(asset.mimeType || "image/jpeg");
+    }
+  }
+
+  async function handleExtractPhoto() {
+    if (!photoBase64) {
+      setError("Take a photo or pick a screenshot first.");
+      return;
+    }
+    setError("");
+    setSubmitting(true);
+    setStatusMsg("Reading ingredients & macros with Gemini Vision...");
+    try {
+      const res = await api.importFromImage(photoBase64, photoMime, photoTitleHint);
+      router.replace(`/dish/${res.dish.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to extract recipe from photo");
+    } finally {
+      setSubmitting(false);
+      setStatusMsg("");
+    }
+  }
+
   async function handleImportReel() {
     setError("");
     setSubmitting(true);
-    setStatusMsg("Queuing Reel job in Redis...");
+    setStatusMsg("Extracting ingredients into v1.0...");
     try {
       const job = await api.importReel(reelUrl, reelCaption);
-      setStatusMsg(`Worker status: ${job.status}`);
+      setStatusMsg(`Status: ${job.status}`);
       for (let i = 0; i < 30; i++) {
-        await new Promise((r) => setTimeout(r, 300));
-        const latest = await api.getImportJob(job.id);
-        setStatusMsg(`Worker status: ${latest.status}`);
+        const latest = i === 0 ? job : await api.getImportJob(job.id);
+        setStatusMsg(`Status: ${latest.status}`);
         if (latest.status === "ready" && latest.dish_id) {
           router.replace(`/dish/${latest.dish_id}`);
           return;
@@ -98,6 +164,7 @@ export default function ImportModalScreen() {
           setSubmitting(false);
           return;
         }
+        await new Promise((r) => setTimeout(r, 300));
       }
       setError("Import timed out — pull to refresh Kitchen Library.");
     } catch (err) {
@@ -144,28 +211,25 @@ export default function ImportModalScreen() {
       keyboardShouldPersistTaps="handled"
     >
       <View style={styles.segmentRow}>
-        <Pressable
-          style={[styles.segmentBtn, mode === "reel" && styles.segmentActive]}
-          onPress={() => {
-            setMode("reel");
-            setError("");
-          }}
-        >
-          <Text style={[styles.segmentText, mode === "reel" && styles.segmentTextActive]}>
-            Instagram Reel
-          </Text>
-        </Pressable>
-        <Pressable
-          style={[styles.segmentBtn, mode === "manual" && styles.segmentActive]}
-          onPress={() => {
-            setMode("manual");
-            setError("");
-          }}
-        >
-          <Text style={[styles.segmentText, mode === "manual" && styles.segmentTextActive]}>
-            From Scratch
-          </Text>
-        </Pressable>
+        {[
+          { key: "photo", label: "Scan Photo" },
+          { key: "reel", label: "Reel Text" },
+          { key: "manual", label: "Scratch" },
+        ].map((t) => (
+          <Pressable
+            key={t.key}
+            style={[styles.segmentBtn, mode === t.key && styles.segmentActive]}
+            onPress={() => {
+              setMode(t.key as "photo" | "reel" | "manual");
+              setError("");
+              setStatusMsg("");
+            }}
+          >
+            <Text style={[styles.segmentText, mode === t.key && styles.segmentTextActive]}>
+              {t.label}
+            </Text>
+          </Pressable>
+        ))}
       </View>
 
       {error ? (
@@ -174,9 +238,67 @@ export default function ImportModalScreen() {
         </View>
       ) : null}
 
+      {/* MODE 1: SCAN PHOTO / SCREENSHOT */}
+      {mode === "photo" ? (
+        <View style={styles.form}>
+          <Text style={styles.helper}>
+            Snap a cookbook page, handwritten note, or pick an Instagram Reel screenshot listing
+            ingredients. Gemini Vision extracts the recipe &amp; calculates macros automatically.
+          </Text>
+
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <Pressable style={styles.photoActionBtn} onPress={takePhoto}>
+              <Ionicons name="camera-outline" size={22} color={Colors.terracotta} />
+              <Text style={styles.photoActionText}>Take Photo</Text>
+            </Pressable>
+            <Pressable style={styles.photoActionBtn} onPress={pickFromGallery}>
+              <Ionicons name="images-outline" size={22} color={Colors.herb} />
+              <Text style={styles.photoActionText}>Pick Screenshot</Text>
+            </Pressable>
+          </View>
+
+          {photoUri ? (
+            <Image source={{ uri: photoUri }} style={styles.previewImg} resizeMode="cover" />
+          ) : (
+            <View style={styles.photoPlaceholder}>
+              <Ionicons name="scan-outline" size={32} color={Colors.inkMuted} />
+              <Text style={styles.placeholderText}>No recipe image selected yet</Text>
+            </View>
+          )}
+
+          <Text style={styles.label}>Optional Dish Name Hint</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. Mom's Dal Makhani (optional)"
+            placeholderTextColor={Colors.inkMuted}
+            value={photoTitleHint}
+            onChangeText={setPhotoTitleHint}
+          />
+
+          {statusMsg ? (
+            <View style={styles.statusBox}>
+              <Text style={styles.statusText}>{statusMsg}</Text>
+            </View>
+          ) : null}
+
+          <Pressable
+            style={[styles.submitBtn, (!photoBase64 || submitting) && styles.disabled]}
+            onPress={handleExtractPhoto}
+            disabled={!photoBase64 || submitting}
+          >
+            {submitting ? (
+              <ActivityIndicator color={Colors.white} />
+            ) : (
+              <Text style={styles.submitText}>Extract Recipe as v1.0</Text>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* MODE 2: REEL CAPTION IMPORT */}
       {mode === "reel" ? (
         <View style={styles.form}>
-          <Text style={styles.label}>Instagram Reel URL</Text>
+          <Text style={styles.label}>Instagram Reel URL (optional)</Text>
           <TextInput
             style={styles.input}
             placeholder="https://instagram.com/reel/..."
@@ -226,7 +348,10 @@ export default function ImportModalScreen() {
             )}
           </Pressable>
         </View>
-      ) : (
+      ) : null}
+
+      {/* MODE 3: CREATE FROM SCRATCH */}
+      {mode === "manual" ? (
         <View style={styles.form}>
           <Text style={styles.label}>Dish Name</Text>
           <TextInput
@@ -303,9 +428,7 @@ export default function ImportModalScreen() {
                   )
                 }
               />
-              <Pressable
-                onPress={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-              >
+              <Pressable onPress={() => setItems((prev) => prev.filter((_, i) => i !== idx))}>
                 <Text style={{ color: Colors.crimson, fontWeight: "700", paddingHorizontal: 6 }}>
                   ×
                 </Text>
@@ -342,7 +465,7 @@ export default function ImportModalScreen() {
             </Text>
           </Pressable>
         </View>
-      )}
+      ) : null}
     </ScrollView>
   );
 }
@@ -366,7 +489,40 @@ const styles = StyleSheet.create({
   segmentActive: { backgroundColor: Colors.surface },
   segmentText: { fontSize: 13, fontWeight: "600", color: Colors.inkSecondary },
   segmentTextActive: { color: Colors.terracotta },
+  helper: { fontSize: 13, color: Colors.inkSecondary, lineHeight: 19 },
   form: { gap: 10 },
+  photoActionBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    borderRadius: 12,
+    paddingVertical: 14,
+  },
+  photoActionText: { fontSize: 14, fontWeight: "700", color: Colors.ink },
+  previewImg: {
+    width: "100%",
+    height: 220,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+  },
+  photoPlaceholder: {
+    height: 150,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.surface,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  placeholderText: { fontSize: 13, color: Colors.inkMuted },
   labelRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -450,5 +606,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   submitText: { color: Colors.white, fontWeight: "700", fontSize: 15 },
-  disabled: { opacity: 0.6 },
+  disabled: { opacity: 0.55 },
 });

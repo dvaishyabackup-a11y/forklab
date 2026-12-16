@@ -287,6 +287,11 @@ export const api = {
     return remoteRequest<ImportJob>(`/api/v1/imports/${jobId}`);
   },
 
+  async importFromImage(base64Data: string, mimeType: string, titleHint = "") {
+    const geminiKey = await getGeminiApiKey();
+    return localEngine.importFromImage(base64Data, mimeType, geminiKey, titleHint);
+  },
+
   async suggestTweaks(
     versionId: string,
     goal: "balanced" | "higher_protein" | "lower_calorie" = "balanced"
