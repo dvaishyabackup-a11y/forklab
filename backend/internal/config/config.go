@@ -20,16 +20,20 @@ type Config struct {
 // Load reads environment variables with local development defaults.
 func Load() Config {
 	// Detect Cloud Run automatically via K_SERVICE if INLINE_IMPORT_MODE isn't explicitly set.
-	defaultInline := os.Getenv("K_SERVICE") != ""
+	isCloudRun := os.Getenv("K_SERVICE") != ""
+	defaultRedisAddr := "localhost:6379"
+	if isCloudRun {
+		defaultRedisAddr = ""
+	}
 	return Config{
 		Port:             getEnv("PORT", "8080"),
 		Env:              getEnv("ENV", "development"),
 		DatabaseURL:      getEnv("DATABASE_URL", "postgres://forklab:forklab_dev@localhost:5432/forklab?sslmode=disable"),
 		RedisURL:         os.Getenv("REDIS_URL"),
-		RedisAddr:        getEnv("REDIS_ADDR", "localhost:6379"),
+		RedisAddr:        getEnv("REDIS_ADDR", defaultRedisAddr),
 		GeminiAPIKey:     os.Getenv("GEMINI_API_KEY"),
 		AutoMigrate:      getBoolEnv("AUTO_MIGRATE", true),
-		InlineImportMode: getBoolEnv("INLINE_IMPORT_MODE", defaultInline),
+		InlineImportMode: getBoolEnv("INLINE_IMPORT_MODE", isCloudRun),
 	}
 }
 
