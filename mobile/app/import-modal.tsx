@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import {
   RecordingPresets,
@@ -51,10 +51,15 @@ Method:
 
 export default function ImportModalScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ mode?: string }>();
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
   const handledShareRef = useRef(false);
 
-  const [mode, setMode] = useState<Mode>("photo");
+  const initialMode: Mode =
+    params.mode === "voice" || params.mode === "reel" || params.mode === "manual"
+      ? params.mode
+      : "photo";
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
@@ -197,7 +202,7 @@ export default function ImportModalScreen() {
         .previewRecipe(srv, items)
         .then((res) => setPreview(res.summary))
         .catch(() => {});
-    }, 200);
+    }, 80);
     return () => clearTimeout(t);
   }, [mode, servings, items]);
 
@@ -365,7 +370,6 @@ export default function ImportModalScreen() {
   }
 
   const seconds = Math.floor((recorderState.durationMillis || 0) / 1000);
-  const needsKeyHint = error.toLowerCase().includes("gemini api key");
 
   return (
     <ScrollView
@@ -410,16 +414,6 @@ export default function ImportModalScreen() {
       {error ? (
         <View style={styles.errorBox}>
           <Text style={styles.errorText}>{error}</Text>
-          {needsKeyHint ? (
-            <Pressable
-              onPress={() => {
-                router.dismiss();
-                router.push("/(tabs)/settings");
-              }}
-            >
-              <Text style={styles.errorLink}>Open Settings →</Text>
-            </Pressable>
-          ) : null}
         </View>
       ) : null}
 

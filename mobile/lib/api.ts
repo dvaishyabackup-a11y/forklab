@@ -28,6 +28,7 @@ const STORAGE_URL_KEY = "forklab_api_base_url";
 const STORAGE_MODE_KEY = "forklab_storage_mode";
 const STORAGE_GEMINI_KEY = "forklab_gemini_api_key";
 const STORAGE_AUTH_TOKEN_KEY = "forklab_auth_token";
+const STORAGE_AUTH_USER_KEY = "forklab_auth_user";
 
 export type StorageMode = "local" | "remote";
 
@@ -35,27 +36,18 @@ export function getDefaultApiUrl(): string {
   if (process.env.EXPO_PUBLIC_API_URL) {
     return process.env.EXPO_PUBLIC_API_URL.replace(/\/$/, "");
   }
-  if (Platform.OS === "android") {
-    return "http://10.0.2.2:8080";
-  }
-  return "http://localhost:8080";
+  return "https://forklab-plum.vercel.app";
 }
 
 let cachedMode: StorageMode | null = null;
 let cachedBaseUrl: string | null = null;
 let cachedGeminiKey: string | null = null;
 let cachedAuthToken: string | null = null;
+let cachedAuthUser: UserAccount | null = null;
 
 export async function getStorageMode(): Promise<StorageMode> {
   if (cachedMode) return cachedMode;
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_MODE_KEY);
-    if (saved === "local" || saved === "remote") {
-      cachedMode = saved;
-      return cachedMode;
-    }
-  } catch {}
-  cachedMode = process.env.EXPO_PUBLIC_API_URL ? "remote" : "local";
+  cachedMode = "remote";
   return cachedMode;
 }
 
@@ -99,19 +91,34 @@ export async function setAuthToken(token: string): Promise<void> {
   if (cachedAuthToken) {
     await AsyncStorage.setItem(STORAGE_AUTH_TOKEN_KEY, cachedAuthToken);
   } else {
-    await AsyncStorage.removeItem(STORAGE_AUTH_TOKEN_KEY);
+    cachedAuthUser = null;
+    await AsyncStorage.multiRemove([STORAGE_AUTH_TOKEN_KEY, STORAGE_AUTH_USER_KEY]);
+  }
+}
+
+export async function getCachedUser(): Promise<UserAccount | null> {
+  if (cachedAuthUser) return cachedAuthUser;
+  try {
+    const raw = await AsyncStorage.getItem(STORAGE_AUTH_USER_KEY);
+    if (!raw) return null;
+    cachedAuthUser = JSON.parse(raw) as UserAccount;
+    return cachedAuthUser;
+  } catch {
+    return null;
+  }
+}
+
+async function setCachedUser(user: UserAccount | null): Promise<void> {
+  cachedAuthUser = user;
+  if (user) {
+    await AsyncStorage.setItem(STORAGE_AUTH_USER_KEY, JSON.stringify(user));
+  } else {
+    await AsyncStorage.removeItem(STORAGE_AUTH_USER_KEY);
   }
 }
 
 export async function getApiBaseUrl(): Promise<string> {
   if (cachedBaseUrl) return cachedBaseUrl;
-  try {
-    const saved = await AsyncStorage.getItem(STORAGE_URL_KEY);
-    if (saved && saved.trim()) {
-      cachedBaseUrl = saved.trim().replace(/\/$/, "");
-      return cachedBaseUrl;
-    }
-  } catch {}
   cachedBaseUrl = getDefaultApiUrl();
   return cachedBaseUrl;
 }
@@ -134,10 +141,15 @@ async function remoteRequest<T>(path: string, init?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${base}${path}`, {
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new Error("Could not connect — check your internet and try again.");
+  }
 
   if (res.status === 204) {
     return undefined as T;
@@ -145,7 +157,17 @@ async function remoteRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    if (res.status === 401 && token) {
+      await setAuthToken("");
+    }
+    const rawMsg = typeof data?.error === "string" ? data.error.trim() : "";
+    if (!rawMsg || rawMsg.includes("{") || rawMsg.toLowerCase().includes("gemini status")) {
+      if (res.status === 503 || res.status === 502 || res.status === 504) {
+        throw new Error("Our AI chef is busy right now — please try again in a few seconds.");
+      }
+      throw new Error("Something went wrong — please try again.");
+    }
+    throw new Error(rawMsg);
   }
   return data as T;
 }
@@ -183,6 +205,7 @@ export const api = {
       body: JSON.stringify({ email, password, display_name: displayName }),
     });
     await setAuthToken(res.token);
+    await setCachedUser(res.user);
     return res;
   },
 
@@ -192,6 +215,7 @@ export const api = {
       body: JSON.stringify({ email, password }),
     });
     await setAuthToken(res.token);
+    await setCachedUser(res.user);
     return res;
   },
 
@@ -200,7 +224,11 @@ export const api = {
   },
 
   async getMe() {
-    return remoteRequest<{ user: UserAccount; ai_quota: AIQuotaStatus }>("/api/v1/auth/me");
+    const res = await remoteRequest<{ user: UserAccount; ai_quota: AIQuotaStatus }>("/api/v1/auth/me");
+    if (res?.user) {
+      await setCachedUser(res.user);
+    }
+    return res;
   },
 
   async searchIngredients(query = "", limit = 30) {
@@ -285,6 +313,11 @@ export const api = {
       res.dish.photo_uri = photoMap[dishId];
     }
     return res;
+  },
+
+  async deleteDish(dishId: string) {
+    if (await isLocal()) return;
+    return remoteRequest<void>(`/api/v1/dishes/${dishId}`, { method: "DELETE" });
   },
 
   async createBranch(dishId: string, name: string, fromVersionId?: string) {

@@ -24,7 +24,8 @@ type fakeRepo struct {
 	mealLogs    []domain.DailyMealLog
 }
 
-func (f *fakeRepo) Ping(context.Context) error { return nil }
+func (f *fakeRepo) Ping(context.Context) error                       { return nil }
+func (f *fakeRepo) DeleteDish(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
 func (f *fakeRepo) SearchIngredients(context.Context, string, int) ([]domain.Ingredient, error) {
 	out := make([]domain.Ingredient, 0, len(f.ingredients))

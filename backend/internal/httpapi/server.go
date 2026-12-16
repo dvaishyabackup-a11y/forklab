@@ -30,6 +30,7 @@ type Repository interface {
 	CreateDishWithInitialVersion(ctx context.Context, input store.CreateDishInput) (domain.Dish, domain.RecipeVersion, error)
 	ListDishSummaries(ctx context.Context, userID uuid.UUID, status string, fitsRemaining bool, maxKcal float64) ([]domain.DishSummary, error)
 	GetDishDetail(ctx context.Context, dishID uuid.UUID) (domain.Dish, []domain.RecipeVersion, error)
+	DeleteDish(ctx context.Context, userID, dishID uuid.UUID) error
 	CreateBranch(ctx context.Context, dishID uuid.UUID, name string, fromVersionID *uuid.UUID) (domain.Branch, error)
 	CreateVersion(ctx context.Context, input store.CreateVersionInput) (domain.RecipeVersion, error)
 	GetVersionWithIngredients(ctx context.Context, versionID uuid.UUID) (domain.RecipeVersion, error)
@@ -129,6 +130,7 @@ func (s *Server) routes() chi.Router {
 			r.Get("/dishes", s.handleListDishes)
 			r.Post("/dishes", s.handleCreateDish)
 			r.Get("/dishes/{dishID}", s.handleGetDish)
+			r.Delete("/dishes/{dishID}", s.handleDeleteDish)
 			r.Post("/dishes/{dishID}/branches", s.handleCreateBranch)
 			r.Post("/dishes/{dishID}/versions", s.handleCreateVersion)
 			r.Get("/dishes/{dishID}/diff", s.handleDiffVersions)
@@ -390,6 +392,23 @@ func (s *Server) handleCreateDish(w http.ResponseWriter, r *http.Request) {
 		"dish":            dish,
 		"initial_version": ver,
 	})
+}
+
+func (s *Server) handleDeleteDish(w http.ResponseWriter, r *http.Request) {
+	dishID, err := uuid.Parse(chi.URLParam(r, "dishID"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid dish id"})
+		return
+	}
+	if err := s.repo.DeleteDish(r.Context(), currentUserID(r), dishID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "dish not found"})
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, "failed to delete dish", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleGetDish(w http.ResponseWriter, r *http.Request) {
@@ -813,7 +832,31 @@ func (s *Server) handleImportMedia(mediaKind string) http.HandlerFunc {
 			r.Context(), mediaKind, req.Base64Data, req.MimeType, req.TitleHint, libNames, s.opts.GeminiAPIKey,
 		)
 		if err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			s.logger.Error("media recipe extraction failed", "kind", mediaKind, "error", err)
+			msg := err.Error()
+			lower := strings.ToLower(msg)
+			switch {
+			case strings.Contains(lower, "busy") || strings.Contains(lower, "503") || strings.Contains(lower, "high demand") || strings.Contains(lower, "timeout"):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error": "Our AI chef is busy right now — please tap Extract again in a few seconds.",
+				})
+			case strings.Contains(lower, "not configured") || strings.Contains(lower, "api key"):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error": "AI scanning is temporarily unavailable — please try again shortly.",
+				})
+			case strings.Contains(lower, "{") || strings.Contains(lower, "status "):
+				if mediaKind == "audio" {
+					writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+						"error": "Could not hear ingredients clearly — try speaking a bit closer to the mic.",
+					})
+				} else {
+					writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+						"error": "Could not read a recipe from that photo — try a clearer or closer screenshot.",
+					})
+				}
+			default:
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": msg})
+			}
 			return
 		}
 

@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api } from "@/lib/api";
+import { api, getAuthToken } from "@/lib/api";
 import { resolveDishPhoto } from "@/lib/dishPhotos";
 import type { DailySummary, DishSummary } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
@@ -38,6 +38,13 @@ export default function KitchenLibraryScreen() {
 
   const load = useCallback(
     async (isRefresh = false) => {
+      const tok = await getAuthToken();
+      if (!tok) {
+        setLoading(false);
+        setRefreshing(false);
+        router.replace("/auth");
+        return;
+      }
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
       setError("");
@@ -49,13 +56,18 @@ export default function KitchenLibraryScreen() {
         setDishes(dishRes.dishes || []);
         setDaily(dailyRes);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not load recipes.");
+        const msg = err instanceof Error ? err.message : "Could not load recipes.";
+        if (msg.toLowerCase().includes("authorization")) {
+          router.replace("/auth");
+          return;
+        }
+        setError(msg);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [statusFilter, fitsRemaining]
+    [statusFilter, fitsRemaining, router]
   );
 
   useFocusEffect(
@@ -74,86 +86,73 @@ export default function KitchenLibraryScreen() {
     );
   }, [dishes, search]);
 
+  const isTrulyEmpty = !loading && dishes.length === 0 && !statusFilter && !fitsRemaining && !search;
+
   return (
     <View style={styles.screen}>
-      {/* Search + Clean Filter Pills */}
-      <View style={styles.headerArea}>
-        <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={18} color={Colors.inkMuted} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search recipes..."
-            placeholderTextColor={Colors.inkMuted}
-            value={search}
-            onChangeText={setSearch}
-          />
-          {search ? (
-            <Pressable onPress={() => setSearch("")} hitSlop={8}>
-              <Ionicons name="close-circle" size={18} color={Colors.inkMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-        >
-          <Pressable
-            style={[styles.filterPill, fitsRemaining && styles.pillHerbActive]}
-            onPress={() => setFitsRemaining((v) => !v)}
-          >
-            <Ionicons
-              name={fitsRemaining ? "checkmark-circle" : "flame-outline"}
-              size={14}
-              color={fitsRemaining ? Colors.white : Colors.herb}
+      {/* Search + Clean Filter Pills (hidden on empty Day-1 kitchen for cleaner onboarding) */}
+      {!isTrulyEmpty ? (
+        <View style={styles.headerArea}>
+          <View style={styles.searchBar}>
+            <Ionicons name="search-outline" size={18} color={Colors.inkMuted} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search recipes..."
+              placeholderTextColor={Colors.inkMuted}
+              value={search}
+              onChangeText={setSearch}
             />
-            <Text style={[styles.pillText, fitsRemaining && styles.pillTextActive]}>
-              Fits Today{daily ? ` · ${Math.round(daily.remaining.kcal)} kcal` : ""}
-            </Text>
-          </Pressable>
-
-          {STATUS_FILTERS.map((f) => {
-            const active = statusFilter === f.value;
-            return (
-              <Pressable
-                key={f.value || "all"}
-                style={[styles.filterPill, active && styles.pillActive]}
-                onPress={() => setStatusFilter(f.value)}
-              >
-                <Text style={[styles.pillText, active && styles.pillTextActive]}>
-                  {f.label}
-                </Text>
+            {search ? (
+              <Pressable onPress={() => setSearch("")} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color={Colors.inkMuted} />
               </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+            ) : null}
+          </View>
 
-      {error && error.toLowerCase().includes("authorization") ? (
-        <View style={styles.authCard}>
-          <Ionicons name="person-circle-outline" size={40} color={Colors.terracotta} />
-          <Text style={styles.authTitle}>Welcome to ForkLab</Text>
-          <Text style={styles.authSub}>
-            Sign in or create your free account to save recipes and track macros.
-          </Text>
-          <Pressable
-            style={styles.authBtn}
-            onPress={() => router.push("/(tabs)/settings")}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
           >
-            <Text style={styles.authBtnText}>Sign In / Create Account</Text>
-          </Pressable>
-        </View>
-      ) : error ? (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>{error}</Text>
-          <Pressable onPress={() => router.push("/(tabs)/settings")}>
-            <Text style={styles.errorLink}>Open Settings →</Text>
-          </Pressable>
+            <Pressable
+              style={[styles.filterPill, fitsRemaining && styles.pillHerbActive]}
+              onPress={() => setFitsRemaining((v) => !v)}
+            >
+              <Ionicons
+                name={fitsRemaining ? "checkmark-circle" : "flame-outline"}
+                size={14}
+                color={fitsRemaining ? Colors.white : Colors.herb}
+              />
+              <Text style={[styles.pillText, fitsRemaining && styles.pillTextActive]}>
+                Fits Today{daily ? ` · ${Math.round(daily.remaining.kcal)} kcal` : ""}
+              </Text>
+            </Pressable>
+
+            {STATUS_FILTERS.map((f) => {
+              const active = statusFilter === f.value;
+              return (
+                <Pressable
+                  key={f.value || "all"}
+                  style={[styles.filterPill, active && styles.pillActive]}
+                  onPress={() => setStatusFilter(f.value)}
+                >
+                  <Text style={[styles.pillText, active && styles.pillTextActive]}>
+                    {f.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
       ) : null}
 
-      {error && error.toLowerCase().includes("authorization") ? null : loading && !refreshing ? (
+      {error ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      ) : null}
+
+      {loading && !refreshing ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={Colors.terracotta} />
         </View>
@@ -170,13 +169,67 @@ export default function KitchenLibraryScreen() {
             />
           }
           ListEmptyComponent={
-            <View style={styles.emptyCard}>
-              <Ionicons name="restaurant-outline" size={34} color={Colors.inkMuted} />
-              <Text style={styles.emptyTitle}>
-                {fitsRemaining ? "Nothing fits remaining calories" : "No recipes yet"}
-              </Text>
-              <Text style={styles.emptySub}>Tap + Add Recipe below to get started.</Text>
-            </View>
+            isTrulyEmpty ? (
+              <View style={styles.onboardCard}>
+                <View style={styles.onboardIconWrap}>
+                  <Ionicons name="restaurant-outline" size={30} color={Colors.terracotta} />
+                </View>
+                <Text style={styles.onboardTitle}>Start Your Recipe Book</Text>
+                <Text style={styles.onboardSub}>Add your first dish in seconds</Text>
+
+                <View style={styles.onboardActions}>
+                  <Pressable
+                    style={styles.onboardRow}
+                    onPress={() => router.push("/import-modal?mode=photo")}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.herbSoft }]}>
+                      <Ionicons name="camera-outline" size={20} color={Colors.herb} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowTitle}>Scan Photo or Screenshot</Text>
+                      <Text style={styles.rowSub}>Instagram recipe or cookbook page</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={Colors.inkMuted} />
+                  </Pressable>
+
+                  <Pressable
+                    style={styles.onboardRow}
+                    onPress={() => router.push("/import-modal?mode=voice")}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.saffronSoft }]}>
+                      <Ionicons name="mic-outline" size={20} color={Colors.saffron} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowTitle}>Speak a Recipe</Text>
+                      <Text style={styles.rowSub}>English or Hinglish voice note</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={Colors.inkMuted} />
+                  </Pressable>
+
+                  <Pressable
+                    style={styles.onboardRow}
+                    onPress={() => router.push("/import-modal?mode=manual")}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: Colors.terracottaSoft }]}>
+                      <Ionicons name="create-outline" size={20} color={Colors.terracotta} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowTitle}>Write From Scratch</Text>
+                      <Text style={styles.rowSub}>Pick ingredients &amp; see live macros</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={Colors.inkMuted} />
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.emptyCard}>
+                <Ionicons name="search-outline" size={32} color={Colors.inkMuted} />
+                <Text style={styles.emptyTitle}>
+                  {fitsRemaining ? "Nothing fits remaining calories" : "No matching recipes"}
+                </Text>
+                <Text style={styles.emptySub}>Try clearing a filter or adding a new recipe.</Text>
+              </View>
+            )
           }
           renderItem={({ item }) => {
             const photoSource = resolveDishPhoto(item.photo_uri);
@@ -462,46 +515,67 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
-  errorLink: {
-    color: Colors.terracotta,
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  authCard: {
-    marginHorizontal: 16,
-    marginTop: 24,
-    padding: 28,
+  onboardCard: {
+    marginTop: 12,
+    padding: 22,
     borderRadius: 22,
     backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.borderSoft,
     alignItems: "center",
-    gap: 10,
+    gap: 8,
     ...CardShadow,
   },
-  authTitle: {
+  onboardIconWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: Colors.terracottaSoft,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  onboardTitle: {
     fontFamily: Fonts.serif,
     fontSize: 22,
     fontWeight: "700",
     color: Colors.ink,
   },
-  authSub: {
+  onboardSub: {
     fontSize: 14,
     color: Colors.inkSecondary,
-    textAlign: "center",
-    lineHeight: 20,
+    marginBottom: 10,
   },
-  authBtn: {
-    marginTop: 6,
-    backgroundColor: Colors.terracotta,
-    paddingHorizontal: 22,
-    paddingVertical: 13,
+  onboardActions: {
+    width: "100%",
+    gap: 10,
+  },
+  onboardRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: Colors.parchment,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
     borderRadius: 14,
+    padding: 13,
   },
-  authBtnText: {
-    color: Colors.white,
-    fontSize: 15,
+  rowIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rowTitle: {
+    fontSize: 14,
     fontWeight: "700",
+    color: Colors.ink,
+  },
+  rowSub: {
+    fontSize: 12,
+    color: Colors.inkSecondary,
+    marginTop: 1,
   },
   emptyCard: {
     backgroundColor: Colors.surface,

@@ -11,9 +11,14 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: Colors.surface,
           borderTopColor: Colors.borderSoft,
-          height: 62,
-          paddingBottom: 8,
+          height: 68,
+          paddingBottom: 10,
           paddingTop: 6,
+        },
+        tabBarLabelStyle: {
+          fontSize: 12,
+          lineHeight: 16,
+          fontWeight: "600",
         },
         headerStyle: {
           backgroundColor: Colors.parchment,
@@ -58,11 +63,11 @@ export default function TabLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: "Settings",
-          tabBarLabel: "Settings",
+          title: "Profile",
+          tabBarLabel: "Profile",
           tabBarIcon: ({ color, size }) => (
             <Ionicons
-              name="options-outline"
+              name="person-circle-outline"
               size={size}
               color={typeof color === "string" ? color : Colors.inkMuted}
             />

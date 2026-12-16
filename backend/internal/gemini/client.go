@@ -61,6 +61,7 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 	// Build candidate list starting with cached working model (if any).
 	candidates := buildCandidates()
 	var lastErr error
+	var sawTransient bool
 	tried := make(map[string]bool, len(candidates)+2)
 
 	for _, model := range candidates {
@@ -69,39 +70,66 @@ func GenerateJSON(ctx context.Context, apiKey string, parts []Part, timeout time
 		}
 		tried[model] = true
 
-		text, retryNext, callErr := callModel(ctx, client, apiKey, model, rawBody)
+		text, retryNext, transient, callErr := callModel(ctx, client, apiKey, model, rawBody)
 		if callErr == nil {
 			setCachedModel(model)
 			return cleanJSON(text), nil
 		}
 		lastErr = callErr
+		if transient {
+			sawTransient = true
+			// Don't stick to an overloaded cached model on the next call.
+			if getCachedModel() == model {
+				setCachedModel("")
+			}
+		}
 		if !retryNext {
 			return "", callErr
 		}
 	}
 
-	// All hardcoded candidates unavailable — dynamically discover the newest active Flash model.
+	// If models were unavailable/retired, dynamically discover the newest active Flash model.
 	discovered, discErr := discoverBestFlashModel(ctx, client, apiKey, tried)
 	if discErr == nil && discovered != "" {
-		text, _, callErr := callModel(ctx, client, apiKey, discovered, rawBody)
+		text, _, transient, callErr := callModel(ctx, client, apiKey, discovered, rawBody)
 		if callErr == nil {
 			setCachedModel(discovered)
 			return cleanJSON(text), nil
 		}
+		if transient {
+			sawTransient = true
+		}
 		lastErr = callErr
+	}
+
+	// Brief backoff retry on the primary model if everything hit a transient 503 spike.
+	if sawTransient && ctx.Err() == nil && len(PreferredModels) > 0 {
+		select {
+		case <-time.After(1200 * time.Millisecond):
+		case <-ctx.Done():
+			return "", fmt.Errorf("Our AI chef is taking too long — please try again.")
+		}
+		if text, _, _, callErr := callModel(ctx, client, apiKey, PreferredModels[0], rawBody); callErr == nil {
+			setCachedModel(PreferredModels[0])
+			return cleanJSON(text), nil
+		}
+		return "", fmt.Errorf("Our AI chef is busy right now — please tap Extract again in a few seconds.")
 	}
 
 	if lastErr != nil {
 		return "", lastErr
 	}
-	return "", fmt.Errorf("no available gemini model found for this API key")
+	return "", fmt.Errorf("Our AI chef is busy right now — please try again in a moment.")
+}
+
+func getCachedModel() string {
+	modelCacheMu.RLock()
+	defer modelCacheMu.RUnlock()
+	return cachedModel
 }
 
 func buildCandidates() []string {
-	modelCacheMu.RLock()
-	cached := cachedModel
-	modelCacheMu.RUnlock()
-
+	cached := getCachedModel()
 	if cached == "" {
 		return append([]string(nil), PreferredModels...)
 	}
@@ -117,17 +145,17 @@ func setCachedModel(model string) {
 	modelCacheMu.Unlock()
 }
 
-func callModel(ctx context.Context, client *http.Client, apiKey, model string, rawBody []byte) (string, bool, error) {
+func callModel(ctx context.Context, client *http.Client, apiKey, model string, rawBody []byte) (string, bool, bool, error) {
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, model, apiKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", true, true, fmt.Errorf("Our AI chef is temporarily unreachable — please try again.")
 	}
 	defer resp.Body.Close()
 
@@ -136,7 +164,20 @@ func callModel(ctx context.Context, client *http.Client, apiKey, model string, r
 		errMsg := strings.TrimSpace(string(b))
 		lower := strings.ToLower(errMsg)
 
-		// Retry next model when the model ID is shut down, missing, deprecated, or unsupported.
+		// Fail over automatically on transient overload / high demand / 5xx / 429.
+		if resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusInternalServerError ||
+			resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusGatewayTimeout ||
+			resp.StatusCode == http.StatusTooManyRequests ||
+			strings.Contains(lower, "high demand") ||
+			strings.Contains(lower, "overloaded") ||
+			strings.Contains(lower, "unavailable") ||
+			strings.Contains(lower, "resource_exhausted") {
+			return "", true, true, fmt.Errorf("Our AI chef is busy right now — please try again in a few seconds.")
+		}
+
+		// Fail over automatically when a model ID is shut down, missing, deprecated, or unsupported.
 		if resp.StatusCode == http.StatusNotFound ||
 			strings.Contains(lower, "not found") ||
 			strings.Contains(lower, "not available") ||
@@ -144,15 +185,12 @@ func callModel(ctx context.Context, client *http.Client, apiKey, model string, r
 			strings.Contains(lower, "deprecated") ||
 			strings.Contains(lower, "shut down") ||
 			strings.Contains(lower, "not supported for generatecontent") {
-			return "", true, fmt.Errorf("gemini model %s unavailable (%d): %s", model, resp.StatusCode, errMsg)
-		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			return "", false, fmt.Errorf("Gemini rate limit reached — wait a few seconds and try again")
+			return "", true, false, fmt.Errorf("AI model temporarily unavailable — retrying another model failed.")
 		}
 		if strings.Contains(lower, "api_key_invalid") || strings.Contains(lower, "api key not valid") {
-			return "", false, fmt.Errorf("Invalid Gemini API key — double-check your key in Settings")
+			return "", false, false, fmt.Errorf("AI service is temporarily unavailable — please try again later.")
 		}
-		return "", false, fmt.Errorf("gemini status %d: %s", resp.StatusCode, errMsg)
+		return "", false, false, fmt.Errorf("Could not analyze this recipe right now — please try again.")
 	}
 
 	var apiResp struct {
@@ -165,12 +203,12 @@ func callModel(ctx context.Context, client *http.Client, apiKey, model string, r
 		} `json:"candidates"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return "", false, err
+		return "", false, false, fmt.Errorf("Could not read AI response — please try again.")
 	}
 	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
-		return "", false, fmt.Errorf("empty gemini response")
+		return "", false, false, fmt.Errorf("Could not detect a recipe — try a clearer photo or recording.")
 	}
-	return apiResp.Candidates[0].Content.Parts[0].Text, false, nil
+	return apiResp.Candidates[0].Content.Parts[0].Text, false, false, nil
 }
 
 func discoverBestFlashModel(ctx context.Context, client *http.Client, apiKey string, tried map[string]bool) (string, error) {

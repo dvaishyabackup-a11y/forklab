@@ -667,6 +667,30 @@ func scanIngredients(rows pgx.Rows) ([]domain.Ingredient, error) {
 	return items, rows.Err()
 }
 
+// DeleteDish removes a dish owned by userID along with its branches and versions.
+func (s *Store) DeleteDish(ctx context.Context, userID, dishID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE dishes SET default_branch_id = NULL WHERE id = $1 AND user_id = $2`, dishID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE branches SET head_version_id = NULL WHERE dish_id = $1`, dishID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM dishes WHERE id = $1 AND user_id = $2`, dishID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
 func round2(v float64) float64 {
 	return float64(int64(v*100+0.5)) / 100
 }

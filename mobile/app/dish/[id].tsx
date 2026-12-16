@@ -11,7 +11,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useLocalSearchParams, useNavigation } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
@@ -38,6 +38,7 @@ function friendlyBranchName(name: string) {
 export default function DishDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const navigation = useNavigation();
+  const router = useRouter();
 
   const [dish, setDish] = useState<Dish | null>(null);
   const [versions, setVersions] = useState<RecipeVersion[]>([]);
@@ -57,9 +58,10 @@ export default function DishDetailScreen() {
   // New variation name inside Versions sheet
   const [newBranchName, setNewBranchName] = useState("");
 
-  // Log Meal sheet
+  // Log Meal sheet (supports any decimal serving like 0.25, 0.5, 0.75, 1.5)
   const [logSlot, setLogSlot] = useState<(typeof MEAL_SLOTS)[number]>("lunch");
-  const [logServings, setLogServings] = useState(1);
+  const [logServingsText, setLogServingsText] = useState("1");
+  const logServings = Math.max(0.1, Number(logServingsText.replace(",", ".")) || 0);
 
   // Tasting notes
   const [rating, setRating] = useState(8.5);
@@ -214,10 +216,11 @@ export default function DishDetailScreen() {
   }
 
   async function handleScale(nextServings: number) {
-    if (!selectedVersionId || nextServings < 1 || nextServings > 12) return;
-    setScaleServings(nextServings);
+    const rounded = Math.round(nextServings * 10) / 10;
+    if (!selectedVersionId || rounded < 0.5 || rounded > 12) return;
+    setScaleServings(rounded);
     try {
-      const scaled = await api.getVersion(selectedVersionId, nextServings);
+      const scaled = await api.getVersion(selectedVersionId, rounded);
       setActiveVersion(scaled);
     } catch {}
   }
@@ -318,17 +321,19 @@ export default function DishDetailScreen() {
         {/* Full-Bleed Hero Dish Photo + Camera Button */}
         <View style={styles.heroWrap}>
           {photoSource ? (
-            <Image source={photoSource} style={styles.heroImg} resizeMode="cover" />
+            <>
+              <Image source={photoSource} style={styles.heroImg} resizeMode="cover" />
+              <Pressable style={styles.photoBtn} onPress={handleChangePhoto}>
+                <Ionicons name="camera" size={16} color={Colors.ink} />
+                <Text style={styles.photoBtnText}>Change</Text>
+              </Pressable>
+            </>
           ) : (
             <Pressable style={styles.heroFallback} onPress={handleChangePhoto}>
               <Ionicons name="camera-outline" size={32} color={Colors.terracotta} />
               <Text style={styles.heroFallbackText}>Add Dish Photo</Text>
             </Pressable>
           )}
-          <Pressable style={styles.photoBtn} onPress={handleChangePhoto}>
-            <Ionicons name="camera" size={16} color={Colors.ink} />
-            <Text style={styles.photoBtnText}>{photoSource ? "Change" : "Add Photo"}</Text>
-          </Pressable>
         </View>
 
         <View style={styles.body}>
@@ -400,11 +405,11 @@ export default function DishDetailScreen() {
                 <View style={styles.rowBetween}>
                   <Text style={styles.cardTitle}>Ingredients</Text>
                   <View style={styles.stepper}>
-                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings - 1)}>
+                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings - 0.5)}>
                       <Ionicons name="remove" size={16} color={Colors.ink} />
                     </Pressable>
                     <Text style={styles.stepValue}>{scaleServings} srv</Text>
-                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings + 1)}>
+                    <Pressable style={styles.stepBtn} onPress={() => handleScale(scaleServings + 0.5)}>
                       <Ionicons name="add" size={16} color={Colors.ink} />
                     </Pressable>
                   </View>
@@ -414,7 +419,7 @@ export default function DishDetailScreen() {
                   <View key={ing.id || i} style={styles.ingRow}>
                     <Text style={styles.ingName}>{ing.display_name}</Text>
                     <Text style={styles.ingQty}>
-                      {ing.quantity} {ing.unit}
+                      {Number(ing.quantity.toFixed(2))} {ing.unit}
                     </Text>
                   </View>
                 ))}
@@ -637,28 +642,66 @@ export default function DishDetailScreen() {
             </View>
 
             <View style={[styles.rowBetween, { marginTop: 4 }]}>
-              <Text style={styles.fieldLabel}>SERVINGS</Text>
+              <Text style={styles.fieldLabel}>SERVINGS (DECIMALS OK)</Text>
               <View style={styles.stepper}>
                 <Pressable
                   style={styles.stepBtn}
-                  onPress={() => setLogServings((v) => Math.max(0.5, Number((v - 0.5).toFixed(1))))}
+                  onPress={() => {
+                    const next = Math.max(0.25, Math.round((logServings - 0.25) * 100) / 100);
+                    setLogServingsText(String(next));
+                  }}
                 >
                   <Ionicons name="remove" size={16} color={Colors.ink} />
                 </Pressable>
-                <Text style={styles.stepValue}>{logServings}</Text>
+                <TextInput
+                  style={styles.stepInput}
+                  keyboardType="decimal-pad"
+                  value={logServingsText}
+                  onChangeText={setLogServingsText}
+                  selectTextOnFocus
+                />
                 <Pressable
                   style={styles.stepBtn}
-                  onPress={() => setLogServings((v) => Math.min(8, Number((v + 0.5).toFixed(1))))}
+                  onPress={() => {
+                    const next = Math.min(10, Math.round((logServings + 0.25) * 100) / 100);
+                    setLogServingsText(String(next));
+                  }}
                 >
                   <Ionicons name="add" size={16} color={Colors.ink} />
                 </Pressable>
               </View>
             </View>
 
+            <View style={styles.fractionRow}>
+              {[
+                { label: "¼", val: "0.25" },
+                { label: "½", val: "0.5" },
+                { label: "¾", val: "0.75" },
+                { label: "1", val: "1" },
+                { label: "1.5", val: "1.5" },
+                { label: "2", val: "2" },
+              ].map((p) => {
+                const active = Math.abs(logServings - Number(p.val)) < 0.01;
+                return (
+                  <Pressable
+                    key={p.val}
+                    style={[styles.fractionPill, active && styles.fractionPillActive]}
+                    onPress={() => setLogServingsText(p.val)}
+                  >
+                    <Text style={[styles.fractionText, active && { color: Colors.white }]}>
+                      {p.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
             <View style={styles.logSummaryBox}>
               <Text style={styles.logSummaryText}>
                 {Math.round(activeVersion.per_serving_macros.kcal * logServings)} kcal ·{" "}
-                {Math.round(activeVersion.per_serving_macros.protein_g * logServings)}g protein
+                {Math.round(activeVersion.per_serving_macros.protein_g * logServings)}g P ·{" "}
+                {Math.round(activeVersion.per_serving_macros.carbs_g * logServings)}g C ·{" "}
+                {Math.round(activeVersion.per_serving_macros.fat_g * logServings)}g F
               </Text>
             </View>
 
@@ -740,6 +783,32 @@ export default function DishDetailScreen() {
                 <Text style={styles.saveSmallText}>Create</Text>
               </Pressable>
             </View>
+
+            <Pressable
+              style={styles.deleteDishBtn}
+              onPress={() => {
+                if (!dish) return;
+                Alert.alert("Delete Recipe?", `Remove "${dish.title}" permanently?`, [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Delete",
+                    style: "destructive",
+                    onPress: async () => {
+                      try {
+                        await api.deleteDish(dish.id);
+                        setVersionsSheetOpen(false);
+                        router.replace("/(tabs)");
+                      } catch (err) {
+                        Alert.alert("Error", err instanceof Error ? err.message : "Could not delete recipe");
+                      }
+                    },
+                  },
+                ]);
+              }}
+            >
+              <Ionicons name="trash-outline" size={16} color={Colors.crimson} />
+              <Text style={styles.deleteDishText}>Delete Recipe</Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1148,5 +1217,50 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: "center",
     color: Colors.ink,
+  },
+  deleteDishBtn: {
+    marginTop: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: Colors.crimsonSoft,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  deleteDishText: {
+    color: Colors.crimson,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  stepInput: {
+    fontFamily: Fonts.mono,
+    fontSize: 14,
+    fontWeight: "700",
+    color: Colors.ink,
+    minWidth: 46,
+    textAlign: "center",
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+  },
+  fractionRow: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  fractionPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: Colors.subtle,
+    alignItems: "center",
+  },
+  fractionPillActive: {
+    backgroundColor: Colors.terracotta,
+  },
+  fractionText: {
+    fontFamily: Fonts.mono,
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.inkSecondary,
   },
 });

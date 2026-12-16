@@ -25,15 +25,23 @@ function stripCodeFences(raw: string): string {
   return s.trim();
 }
 
-function isModelUnavailable(status: number, body: string): boolean {
+function isTransientOrModelError(status: number, body: string): boolean {
   const lower = body.toLowerCase();
   return (
     status === 404 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
     lower.includes("not found") ||
     lower.includes("not available") ||
     lower.includes("no longer available") ||
     lower.includes("deprecated") ||
     lower.includes("shut down") ||
+    lower.includes("unavailable") ||
     lower.includes("not supported for generatecontent")
   );
 }
@@ -58,14 +66,11 @@ async function callSingleModel(
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     const lower = errText.toLowerCase();
-    if (isModelUnavailable(res.status, errText)) {
-      return { ok: false, retryNext: true, error: `Model ${model} unavailable` };
-    }
-    if (res.status === 429) {
+    if (isTransientOrModelError(res.status, errText)) {
       return {
         ok: false,
-        retryNext: false,
-        error: "Gemini rate limit reached — wait a few seconds and try again.",
+        retryNext: true,
+        error: "Our AI chef is busy right now — please tap Extract again in a few seconds.",
       };
     }
     if (
@@ -77,13 +82,13 @@ async function callSingleModel(
       return {
         ok: false,
         retryNext: false,
-        error: "Invalid Gemini API key — double-check your key in Settings.",
+        error: "AI service is temporarily unavailable — please try again later.",
       };
     }
     return {
       ok: false,
       retryNext: false,
-      error: `Gemini error (${res.status}): ${errText.slice(0, 140) || "request failed"}`,
+      error: "Could not read a recipe from this right now — please try again.",
     };
   }
 

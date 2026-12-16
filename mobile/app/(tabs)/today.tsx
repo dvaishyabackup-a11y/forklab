@@ -11,9 +11,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api } from "@/lib/api";
+import { api, getAuthToken } from "@/lib/api";
 import type { DailySummary } from "@/lib/types";
 import { CardShadow, Colors, Fonts } from "@/constants/theme";
 
@@ -27,9 +27,11 @@ const QUICK_PRESETS = [
 const SLOTS = ["breakfast", "lunch", "dinner", "snack"] as const;
 
 export default function TodayMacrosScreen() {
+  const router = useRouter();
   const [summary, setSummary] = useState<DailySummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [toast, setToast] = useState("");
 
   // Clean Custom Food Modal state
   const [customOpen, setCustomOpen] = useState(false);
@@ -40,16 +42,36 @@ export default function TodayMacrosScreen() {
   const [qCarbs, setQCarbs] = useState("25");
   const [qFat, setQFat] = useState("8");
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const res = await api.getDailySummary();
-      setSummary(res);
-    } catch {}
-    setLoading(false);
-    setRefreshing(false);
-  }, []);
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2400);
+  }
+
+  const load = useCallback(
+    async (isRefresh = false) => {
+      const tok = await getAuthToken();
+      if (!tok) {
+        setLoading(false);
+        setRefreshing(false);
+        router.replace("/auth");
+        return;
+      }
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const res = await api.getDailySummary();
+        setSummary(res);
+      } catch (err) {
+        if (err instanceof Error && err.message.toLowerCase().includes("authorization")) {
+          router.replace("/auth");
+          return;
+        }
+      }
+      setLoading(false);
+      setRefreshing(false);
+    },
+    [router]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -66,6 +88,7 @@ export default function TodayMacrosScreen() {
         macros: { kcal: p.kcal, protein_g: p.protein_g, carbs_g: p.carbs_g, fat_g: p.fat_g, fiber_g: 0 },
       });
       await load(true);
+      showToast(`Added ${p.label} · +${p.kcal} kcal`);
     } catch (err) {
       Alert.alert("Error", err instanceof Error ? err.message : "Failed to log item");
     }
@@ -76,13 +99,15 @@ export default function TodayMacrosScreen() {
       Alert.alert("Name required", "Enter what you ate (e.g. Masala Dosa).");
       return;
     }
+    const label = qLabel.trim();
+    const kcalVal = Number(qKcal) || 0;
     try {
       await api.logMeal({
         meal_slot: qSlot,
         servings: 1,
-        label: qLabel.trim(),
+        label,
         macros: {
-          kcal: Number(qKcal) || 0,
+          kcal: kcalVal,
           protein_g: Number(qProtein) || 0,
           carbs_g: Number(qCarbs) || 0,
           fat_g: Number(qFat) || 0,
@@ -92,6 +117,7 @@ export default function TodayMacrosScreen() {
       setQLabel("");
       setCustomOpen(false);
       await load(true);
+      showToast(`Added ${label} · +${kcalVal} kcal`);
     } catch (err) {
       Alert.alert("Error", err instanceof Error ? err.message : "Failed to add food");
     }
@@ -144,6 +170,13 @@ export default function TodayMacrosScreen() {
           />
         }
       >
+        {toast ? (
+          <View style={styles.toast}>
+            <Ionicons name="checkmark-circle" size={16} color={Colors.herb} />
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        ) : null}
+
         {/* Hero Daily Allowance Card */}
         <View style={styles.heroCard}>
           <View style={styles.rowBetween}>
@@ -354,6 +387,16 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.parchment },
   content: { padding: 16, gap: 16, paddingBottom: 36 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  toast: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.herbSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  toastText: { fontSize: 13, fontWeight: "700", color: Colors.herb },
   heroCard: {
     backgroundColor: Colors.surface,
     borderRadius: 20,
