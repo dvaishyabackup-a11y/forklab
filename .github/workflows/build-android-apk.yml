@@ -48,7 +48,7 @@ jobs:
       - name: Build arm64-v8a Android APK (fast & ~30 MB)
         working-directory: mobile/android
         env:
-          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL || 'https://forklab-plum.vercel.app' }}
         run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
 
       - name: Rename APK for direct install

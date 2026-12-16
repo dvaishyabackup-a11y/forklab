@@ -130,7 +130,21 @@ export default function KitchenLibraryScreen() {
         </ScrollView>
       </View>
 
-      {error ? (
+      {error && error.toLowerCase().includes("authorization") ? (
+        <View style={styles.authCard}>
+          <Ionicons name="person-circle-outline" size={40} color={Colors.terracotta} />
+          <Text style={styles.authTitle}>Welcome to ForkLab</Text>
+          <Text style={styles.authSub}>
+            Sign in or create your free account to save recipes and track macros.
+          </Text>
+          <Pressable
+            style={styles.authBtn}
+            onPress={() => router.push("/(tabs)/settings")}
+          >
+            <Text style={styles.authBtnText}>Sign In / Create Account</Text>
+          </Pressable>
+        </View>
+      ) : error ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{error}</Text>
           <Pressable onPress={() => router.push("/(tabs)/settings")}>
@@ -139,7 +153,7 @@ export default function KitchenLibraryScreen() {
         </View>
       ) : null}
 
-      {loading && !refreshing ? (
+      {error && error.toLowerCase().includes("authorization") ? null : loading && !refreshing ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={Colors.terracotta} />
         </View>
@@ -451,6 +465,42 @@ const styles = StyleSheet.create({
   errorLink: {
     color: Colors.terracotta,
     fontSize: 13,
+    fontWeight: "700",
+  },
+  authCard: {
+    marginHorizontal: 16,
+    marginTop: 24,
+    padding: 28,
+    borderRadius: 22,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.borderSoft,
+    alignItems: "center",
+    gap: 10,
+    ...CardShadow,
+  },
+  authTitle: {
+    fontFamily: Fonts.serif,
+    fontSize: 22,
+    fontWeight: "700",
+    color: Colors.ink,
+  },
+  authSub: {
+    fontSize: 14,
+    color: Colors.inkSecondary,
+    textAlign: "center",
+    lineHeight: 20,
+  },
+  authBtn: {
+    marginTop: 6,
+    backgroundColor: Colors.terracotta,
+    paddingHorizontal: 22,
+    paddingVertical: 13,
+    borderRadius: 14,
+  },
+  authBtnText: {
+    color: Colors.white,
+    fontSize: 15,
     fontWeight: "700",
   },
   emptyCard: {

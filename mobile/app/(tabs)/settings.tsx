@@ -32,7 +32,7 @@ export default function SettingsScreen() {
   // Friends Beta Cloud Auth state
   const [user, setUser] = useState<UserAccount | null>(null);
   const [aiQuota, setAiQuota] = useState<AIQuotaStatus | null>(null);
-  const [authTab, setAuthTab] = useState<"login" | "register">("login");
+  const [authTab, setAuthTab] = useState<"login" | "register">("register");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -162,99 +162,7 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      {/* Daily Nutrition Goals FIRST (most used!) */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Daily Nutrition Goals</Text>
-        <View style={styles.grid}>
-          <View style={styles.field}>
-            <Text style={styles.label}>Calories (kcal)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" value={kcal} onChangeText={setKcal} />
-          </View>
-          <View style={styles.field}>
-            <Text style={styles.label}>Protein (g)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" value={protein} onChangeText={setProtein} />
-          </View>
-          <View style={styles.field}>
-            <Text style={styles.label}>Carbs (g)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" value={carbs} onChangeText={setCarbs} />
-          </View>
-          <View style={styles.field}>
-            <Text style={styles.label}>Fat (g)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" value={fat} onChangeText={setFat} />
-          </View>
-        </View>
-        <Pressable style={styles.herbBtn} onPress={handleSaveTargets}>
-          <Text style={styles.btnWhiteText}>Save Goals</Text>
-        </Pressable>
-      </View>
-
-      {/* Storage Mode */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Storage &amp; AI Mode</Text>
-        <View style={styles.segmentRow}>
-          <Pressable
-            style={[styles.segmentBtn, mode === "local" && styles.segmentActive]}
-            onPress={() => switchMode("local")}
-          >
-            <Text style={[styles.segmentText, mode === "local" && styles.segmentTextActive]}>
-              On Phone (Offline)
-            </Text>
-          </Pressable>
-          <Pressable
-            style={[styles.segmentBtn, mode === "remote" && styles.segmentActive]}
-            onPress={() => switchMode("remote")}
-          >
-            <Text style={[styles.segmentText, mode === "remote" && styles.segmentTextActive]}>
-              Friends Beta Cloud
-            </Text>
-          </Pressable>
-        </View>
-
-        {mode === "local" ? (
-          <View style={{ gap: 8, marginTop: 4 }}>
-            <Text style={styles.helper}>
-              Optional free Gemini key (aistudio.google.com) for Voice &amp; Photo scan.
-            </Text>
-            <TextInput
-              style={[styles.input, { fontFamily: Fonts.mono }]}
-              value={geminiKey}
-              onChangeText={setGeminiKey}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              placeholder="AIza... (optional)"
-              placeholderTextColor={Colors.inkMuted}
-            />
-            <Pressable style={styles.secondaryBtn} onPress={handleSaveGemini}>
-              <Text style={styles.secondaryBtnText}>Save Key</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View style={{ gap: 8, marginTop: 4 }}>
-            <Text style={styles.helper}>Shared server — no API key needed.</Text>
-            <TextInput
-              style={[styles.input, { fontFamily: Fonts.mono }]}
-              value={apiUrl}
-              onChangeText={setApiUrl}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="https://forklab-api.onrender.com"
-              placeholderTextColor={Colors.inkMuted}
-            />
-            <Pressable style={styles.secondaryBtn} onPress={handleSaveUrl}>
-              <Text style={styles.secondaryBtnText}>Save &amp; Test Server</Text>
-            </Pressable>
-          </View>
-        )}
-
-        {healthStatus ? (
-          <View style={styles.statusBox}>
-            <Text style={styles.statusText}>{healthStatus}</Text>
-          </View>
-        ) : null}
-      </View>
-
-      {/* Friends Beta Account Card (only shown in Cloud mode) */}
+      {/* Friends Beta Account Card FIRST when in Cloud mode */}
       {mode === "remote" ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Account</Text>
@@ -277,19 +185,19 @@ export default function SettingsScreen() {
             <View style={{ gap: 10 }}>
               <View style={styles.segmentRow}>
                 <Pressable
-                  style={[styles.segmentBtn, authTab === "login" && styles.segmentActive]}
-                  onPress={() => setAuthTab("login")}
-                >
-                  <Text style={[styles.segmentText, authTab === "login" && styles.segmentTextActive]}>
-                    Sign In
-                  </Text>
-                </Pressable>
-                <Pressable
                   style={[styles.segmentBtn, authTab === "register" && styles.segmentActive]}
                   onPress={() => setAuthTab("register")}
                 >
                   <Text style={[styles.segmentText, authTab === "register" && styles.segmentTextActive]}>
                     Create Account
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.segmentBtn, authTab === "login" && styles.segmentActive]}
+                  onPress={() => setAuthTab("login")}
+                >
+                  <Text style={[styles.segmentText, authTab === "login" && styles.segmentTextActive]}>
+                    Sign In
                   </Text>
                 </Pressable>
               </View>
@@ -338,6 +246,98 @@ export default function SettingsScreen() {
           )}
         </View>
       ) : null}
+
+      {/* Daily Nutrition Goals */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Daily Nutrition Goals</Text>
+        <View style={styles.grid}>
+          <View style={styles.field}>
+            <Text style={styles.label}>Calories (kcal)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={kcal} onChangeText={setKcal} />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.label}>Protein (g)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={protein} onChangeText={setProtein} />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.label}>Carbs (g)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={carbs} onChangeText={setCarbs} />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.label}>Fat (g)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={fat} onChangeText={setFat} />
+          </View>
+        </View>
+        <Pressable style={styles.herbBtn} onPress={handleSaveTargets}>
+          <Text style={styles.btnWhiteText}>Save Goals</Text>
+        </Pressable>
+      </View>
+
+      {/* Storage & Connection Mode */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Storage &amp; AI Mode</Text>
+        <View style={styles.segmentRow}>
+          <Pressable
+            style={[styles.segmentBtn, mode === "remote" && styles.segmentActive]}
+            onPress={() => switchMode("remote")}
+          >
+            <Text style={[styles.segmentText, mode === "remote" && styles.segmentTextActive]}>
+              Friends Beta Cloud
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.segmentBtn, mode === "local" && styles.segmentActive]}
+            onPress={() => switchMode("local")}
+          >
+            <Text style={[styles.segmentText, mode === "local" && styles.segmentTextActive]}>
+              On Phone (Offline)
+            </Text>
+          </Pressable>
+        </View>
+
+        {mode === "local" ? (
+          <View style={{ gap: 8, marginTop: 4 }}>
+            <Text style={styles.helper}>
+              Optional free Gemini key (aistudio.google.com) for Voice &amp; Photo scan.
+            </Text>
+            <TextInput
+              style={[styles.input, { fontFamily: Fonts.mono }]}
+              value={geminiKey}
+              onChangeText={setGeminiKey}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              placeholder="AIza... (optional)"
+              placeholderTextColor={Colors.inkMuted}
+            />
+            <Pressable style={styles.secondaryBtn} onPress={handleSaveGemini}>
+              <Text style={styles.secondaryBtnText}>Save Key</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={{ gap: 8, marginTop: 4 }}>
+            <Text style={styles.helper}>Connected to ForkLab Cloud — no API key needed.</Text>
+            <TextInput
+              style={[styles.input, { fontFamily: Fonts.mono }]}
+              value={apiUrl}
+              onChangeText={setApiUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="https://forklab-plum.vercel.app"
+              placeholderTextColor={Colors.inkMuted}
+            />
+            <Pressable style={styles.secondaryBtn} onPress={handleSaveUrl}>
+              <Text style={styles.secondaryBtnText}>Save &amp; Test Server</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {healthStatus ? (
+          <View style={styles.statusBox}>
+            <Text style={styles.statusText}>{healthStatus}</Text>
+          </View>
+        ) : null}
+      </View>
     </ScrollView>
   );
 }
