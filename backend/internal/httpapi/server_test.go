@@ -22,6 +22,8 @@ type fakeRepo struct {
 	usersByID   map[uuid.UUID]store.UserAccount
 	aiUsed      map[uuid.UUID]int
 	mealLogs    []domain.DailyMealLog
+	foodCache   map[string]store.CachedFoodEstimate
+	tweakCache  map[string][]byte
 }
 
 func (f *fakeRepo) Ping(context.Context) error                       { return nil }
@@ -185,6 +187,76 @@ func (f *fakeRepo) GetAIQuotaStatus(_ context.Context, userID uuid.UUID, dailyLi
 		rem = 0
 	}
 	return store.AIQuotaStatus{Used: cur, Limit: dailyLimit, Remaining: rem}, nil
+}
+
+func (f *fakeRepo) GetCachedFoodEstimate(_ context.Context, normalizedQuery string) (store.CachedFoodEstimate, bool, error) {
+	if f.foodCache == nil {
+		return store.CachedFoodEstimate{}, false, nil
+	}
+	est, ok := f.foodCache[normalizedQuery]
+	return est, ok, nil
+}
+
+func (f *fakeRepo) SaveCachedFoodEstimate(_ context.Context, normalizedQuery string, est store.CachedFoodEstimate) error {
+	if f.foodCache == nil {
+		f.foodCache = map[string]store.CachedFoodEstimate{}
+	}
+	f.foodCache[normalizedQuery] = est
+	return nil
+}
+
+func (f *fakeRepo) GetCachedTweakProposal(_ context.Context, versionID uuid.UUID, goal string) ([]byte, bool, error) {
+	if f.tweakCache == nil {
+		return nil, false, nil
+	}
+	raw, ok := f.tweakCache[versionID.String()+":"+goal]
+	return raw, ok, nil
+}
+
+func (f *fakeRepo) SaveCachedTweakProposal(_ context.Context, versionID uuid.UUID, goal string, proposalJSON []byte) error {
+	if f.tweakCache == nil {
+		f.tweakCache = map[string][]byte{}
+	}
+	f.tweakCache[versionID.String()+":"+goal] = proposalJSON
+	return nil
+}
+
+func TestAICacheHitsServeWithoutGemini(t *testing.T) {
+	verID := uuid.New()
+	repo := &fakeRepo{
+		ingredients: map[uuid.UUID]domain.Ingredient{},
+		versions:    map[uuid.UUID]domain.RecipeVersion{},
+		users:       map[string]store.UserAccount{},
+		usersByID:   map[uuid.UUID]store.UserAccount{},
+		aiUsed:      map[uuid.UUID]int{},
+		foodCache: map[string]store.CachedFoodEstimate{
+			"2 aloo parathas with curd": {
+				Label:       "2 Aloo Parathas with Curd",
+				ServingNote: "~260g total",
+				Macros:      domain.Macros{Kcal: 510, ProteinG: 13, CarbsG: 65, FatG: 20, FiberG: 6},
+			},
+		},
+		tweakCache: map[string][]byte{
+			verID.String() + ":lower_calorie": []byte(`{"version_id":"` + verID.String() + `","goal":"lower_calorie","source":"gemini","suggestions":[]}`),
+		},
+	}
+	srv := NewServer(repo, nil, nil, ServerOptions{AuthRequired: false}, slog.Default())
+
+	// 1. Food estimate cache hit (even with extra spaces & mixed case, and empty Gemini API key)
+	foodReq := httptest.NewRequest(http.MethodPost, "/api/v1/foods/estimate", bytes.NewBufferString(`{"query":"  2  Aloo   Parathas WITH curd "}`))
+	foodRec := httptest.NewRecorder()
+	srv.ServeHTTP(foodRec, foodReq)
+	if foodRec.Code != http.StatusOK || foodRec.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("expected 200 X-Cache=HIT for food estimate, got %d header=%q body=%s", foodRec.Code, foodRec.Header().Get("X-Cache"), foodRec.Body.String())
+	}
+
+	// 2. Healthier Swaps cache hit (bypasses version/ingredient lookups + Gemini completely)
+	tweakReq := httptest.NewRequest(http.MethodPost, "/api/v1/versions/"+verID.String()+"/suggest-tweaks", bytes.NewBufferString(`{"goal":"lower_calorie"}`))
+	tweakRec := httptest.NewRecorder()
+	srv.ServeHTTP(tweakRec, tweakReq)
+	if tweakRec.Code != http.StatusOK || tweakRec.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("expected 200 X-Cache=HIT for suggest-tweaks, got %d header=%q body=%s", tweakRec.Code, tweakRec.Header().Get("X-Cache"), tweakRec.Body.String())
+	}
 }
 
 func TestAuthAndProtectedEndpoints(t *testing.T) {

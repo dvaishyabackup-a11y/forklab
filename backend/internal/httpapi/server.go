@@ -58,6 +58,12 @@ type Repository interface {
 	GetUserByID(ctx context.Context, userID uuid.UUID) (store.UserAccount, error)
 	CheckAndConsumeAIQuota(ctx context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, bool, error)
 	GetAIQuotaStatus(ctx context.Context, userID uuid.UUID, dailyLimit int) (store.AIQuotaStatus, error)
+
+	// Persistent Postgres AI Response Cache
+	GetCachedFoodEstimate(ctx context.Context, normalizedQuery string) (store.CachedFoodEstimate, bool, error)
+	SaveCachedFoodEstimate(ctx context.Context, normalizedQuery string, est store.CachedFoodEstimate) error
+	GetCachedTweakProposal(ctx context.Context, versionID uuid.UUID, goal string) ([]byte, bool, error)
+	SaveCachedTweakProposal(ctx context.Context, versionID uuid.UUID, goal string, proposalJSON []byte) error
 }
 
 // JobEnqueuer enqueues async Reel extraction jobs into Redis.
@@ -322,6 +328,18 @@ func (s *Server) handleEstimateFood(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a food name to estimate."})
 		return
 	}
+
+	normQuery := store.NormalizeFoodQuery(query)
+	if cached, hit, err := s.repo.GetCachedFoodEstimate(r.Context(), normQuery); err == nil && hit {
+		w.Header().Set("X-Cache", "HIT")
+		writeJSON(w, http.StatusOK, estimatedFoodResponse{
+			Label:       cached.Label,
+			ServingNote: cached.ServingNote,
+			Macros:      cached.Macros,
+		})
+		return
+	}
+
 	if strings.TrimSpace(s.opts.GeminiAPIKey) == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Smart food lookup is unavailable right now."})
 		return
@@ -362,6 +380,16 @@ Return ONLY valid JSON with this exact schema:
 	if strings.TrimSpace(parsed.Label) == "" {
 		parsed.Label = query
 	}
+
+	if err := s.repo.SaveCachedFoodEstimate(r.Context(), normQuery, store.CachedFoodEstimate{
+		Label:       parsed.Label,
+		ServingNote: parsed.ServingNote,
+		Macros:      parsed.Macros,
+	}); err != nil {
+		s.logger.Warn("failed to cache food estimate", "query", normQuery, "error", err)
+	}
+
+	w.Header().Set("X-Cache", "MISS")
 	writeJSON(w, http.StatusOK, parsed)
 }
 
@@ -718,6 +746,17 @@ type suggestTweaksRequest struct {
 	Goal string `json:"goal"` // balanced | higher_protein | lower_calorie
 }
 
+func normalizeTweakGoal(goal string) string {
+	switch strings.ToLower(strings.TrimSpace(goal)) {
+	case advisor.GoalHigherProtein, "protein", "high_protein":
+		return advisor.GoalHigherProtein
+	case advisor.GoalLowerCalorie, "calories", "low_calorie", "weight_loss":
+		return advisor.GoalLowerCalorie
+	default:
+		return advisor.GoalBalanced
+	}
+}
+
 func (s *Server) handleSuggestTweaks(w http.ResponseWriter, r *http.Request) {
 	versionID, err := uuid.Parse(chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -727,24 +766,61 @@ func (s *Server) handleSuggestTweaks(w http.ResponseWriter, r *http.Request) {
 
 	var req suggestTweaksRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	normGoal := normalizeTweakGoal(req.Goal)
 
-	ver, err := s.repo.GetVersionWithIngredients(r.Context(), versionID)
-	if errors.Is(err, store.ErrNotFound) {
+	// Immutable recipe_versions never mutate, so a cached (version_id, goal) proposal is always exact.
+	if cachedRaw, hit, err := s.repo.GetCachedTweakProposal(r.Context(), versionID, normGoal); err == nil && hit && len(cachedRaw) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Cache", "HIT")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cachedRaw)
+		return
+	}
+
+	type verRes struct {
+		ver domain.RecipeVersion
+		err error
+	}
+	type libRes struct {
+		lib []domain.Ingredient
+		err error
+	}
+	vCh := make(chan verRes, 1)
+	lCh := make(chan libRes, 1)
+	go func() {
+		v, e := s.repo.GetVersionWithIngredients(r.Context(), versionID)
+		vCh <- verRes{ver: v, err: e}
+	}()
+	go func() {
+		l, e := s.repo.SearchIngredients(r.Context(), "", 100)
+		lCh <- libRes{lib: l, err: e}
+	}()
+	vr := <-vCh
+	lr := <-lCh
+
+	if errors.Is(vr.err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "version not found"})
 		return
 	}
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "failed to load version", err)
+	if vr.err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load version", vr.err)
+		return
+	}
+	if lr.err != nil {
+		s.writeError(w, http.StatusInternalServerError, "failed to load ingredient library", lr.err)
 		return
 	}
 
-	library, err := s.repo.SearchIngredients(r.Context(), "", 100)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "failed to load ingredient library", err)
-		return
+	proposal := advisor.SuggestHealthierTweaks(r.Context(), vr.ver, lr.lib, normGoal, s.opts.GeminiAPIKey)
+	if proposal.Source == "gemini" {
+		if encoded, mErr := json.Marshal(proposal); mErr == nil {
+			if cErr := s.repo.SaveCachedTweakProposal(r.Context(), versionID, normGoal, encoded); cErr != nil {
+				s.logger.Warn("failed to cache tweak proposal", "version_id", versionID, "goal", normGoal, "error", cErr)
+			}
+		}
 	}
 
-	proposal := advisor.SuggestHealthierTweaks(r.Context(), ver, library, req.Goal, s.opts.GeminiAPIKey)
+	w.Header().Set("X-Cache", "MISS")
 	writeJSON(w, http.StatusOK, proposal)
 }
 
